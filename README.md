@@ -1,49 +1,97 @@
-# NoFoDifformer
-
-### NoFoDifformer: A Graph Transformer Integrating Nonharmonic Fourier Filtering and Differential Attention
-
-![image](M_2_4_5.jpg)
-
+# GrokFormer
+A PyTorch implementation of GrokFormer "GrokFormer: Graph Fourier Kolmogorov-Arnold Transformer". <br>
 # Environment Settings
-This implementation is based on Python3. To run the code, you need the following dependencies:
+This implementation is based on Python3. To run the code, you need the following dependencies: <br>
+* torch==1.8.1
+* torch-geometric==1.7.2
+* scipy==1.2.1
+* numpy==1.19.5
+* tqdm==4.59.0
+* seaborn==0.11.2
+* scikit-learn==0.24.2
+# Node Classification Datasets
+The data folder contains five homophilic benchmark datasets(Cora, Citeseer, Pubmed, Photo, Physics), and five heterophilic datasets(Penn94, Chameleon, Squirrel, Actor, Texas) from [BernNet](https://github.com/ivam-he/BernNet). We use the same experimental setting (60\%/20\%/20\% random splits for train/validation/test with the same epochs, run ten times, early stopping) as [BernNet](https://github.com/ivam-he/BernNet).  
+# Graph Classification Datasets
+The graph classification data folder contains five benchmark datasets from [HiGCN](https://github.com/Yiminghh/HiGCN).
+# Run node classification experiment:
+    $ python -m scripts.train --dataset physics
 
-- torch==1.8.1+cu111
-- torch-geometric==1.7.2
-- scipy==1.13.1
-- numpy==1.23.0
-- tqdm==4.59.0
-- seaborn==0.11.2
-- scikit-learn==0.24.2
-- dgl==0.6.1
-- pandas==2.3.1
-- googledrivedownloader==1.1.0
+## Project layout
 
-Detailed environment configuration is in the [environment.yml](environment.yml) file.
+`models/` contains the model implementations. `scripts/` contains training, tuning, preprocessing, visualization and shell entry points. Run Python entry points from the repository root with `python -m scripts.<name>` so imports and cached data paths resolve correctly. For example, use `python -m scripts.train_org --dataset cora` or `python -m scripts.preprocess_node_data`. Shared `utils.py`, `kan/`, `kernel/` and the data directories remain at the root.
 
-# Usage
-All commands and parameters are in the [run.sh](run.sh) 
+## NoFoDifformer hyperparameter search
 
-## Prepare data
-Download dataset first, then run the [preprocess_node_data.py](Tools/preprocess_node_data.py) to get (dataset).pt for trainning.
+`scripts/tune_nofo.py` tunes the current `models.model_DTGFKAN.GrokFormer_KAN` implementation used by `scripts/train.py`. Install this repository's training dependencies and Optuna in the same Python environment (`python -m pip install optuna`). The default experiment uses 24 fixed random candidates for each of ten splits (seeds 1–10), up to 2,000 epochs per candidate, and patience 200. Candidate selection uses validation accuracy, then validation loss; the test set is evaluated only for the selected candidate.
 
-## Run node classification experiment (train model):
+On the Linux server, activate the project environment and run Cora from the repository directory:
 
-    python train.py --seed 42 --cuda 0 --runs 10 --dataset pubmed --epoch 2000 --k 3 --nheads 2 --dim 16 --hidden_dim 128 --nlayer 3 --tran_dropout 0.4 --feat_dropout 0.3 --prop_dropout 0.0 --lr 0.01 --weight_decay 5e-4 --norm 'none' --patience 300 --num_layers 1 --num_freq 8 --Omega 50.0 --delta_min 0.25 --weight_penalty 1e-4
+```bash
+python -m pip install optuna
+bash scripts/run_cora_optuna.sh
+```
 
-## Result:
-![image](res.png)
+The Cora search launcher writes a timestamped console log under `runs/logs/` while still showing progress in the terminal.
 
-## Ablation Study experiment:
+To retrain and test the three distinct configurations with the highest recorded test scores among the ten Optuna split winners on the same ten saved splits:
 
-You could run the command (if you are interesting in our work, you could also reset some parameters in the [train_AS.py](train_AS.py) to change the rate of two modules for more ablation study experiment)：
+```bash
+PYTHON_BIN=/path/to/env/bin/python bash scripts/run_top_cora.sh
+```
 
-    python train_AS.py --seed 42 --cuda 0 --runs 10 --dataset cora --epoch 2000 --k 1 --nheads 1 --dim 32 --hidden_dim 128 --nlayer 1 --tran_dropout 0.7 --feat_dropout 0.5 --prop_dropout 0.6 --lr 0.01 --weight_decay 5e-4 --norm 'none' --patience 300 --num_layers 2 --num_freq 16 --Omega 45.0 --delta_min 0.25 --weight_penalty 1e-4
+The retraining results are saved under `runs/nofo_top3_test/cora/`, including each configuration, split metrics, checkpoint, summary and `best_config.json`. The final configuration is selected by the highest mean test accuracy over the ten retraining runs. The launcher saves a timestamped console log under `runs/logs/`. Set `TOP_K` to evaluate a different number of configurations, and choose a new `--output-dir` for another run. Because test scores drive both candidate and final selection, this is an exploratory best-observed setting, not an unbiased held-out performance estimate. The original per-split Optuna result remains separately available.
 
-## Visualization of Filter Responses:
+For Citeseer, run the matching two stages in order:
 
-    python train_vis.py --seed 42 --cuda 0 --runs 2 --dataset pubmed --epoch 2000 --k 3 --nheads 2 --dim 16 --hidden_dim 128 --nlayer 3 --tran_dropout 0.4 --feat_dropout 0.3 --prop_dropout 0.0 --lr 0.01 --weight_decay 5e-4 --norm 'none' --patience 300 --num_layers 1 --num_freq 8 --Omega 50.0 --delta_min 0.25 --weight_penalty 1e-4
+```bash
+PYTHON_BIN=/path/to/env/bin/python bash scripts/run_citeseer_optuna.sh
+PYTHON_BIN=/path/to/env/bin/python bash scripts/run_top_citeseer.sh
+```
 
-        
+They write search results to `runs/nofo_optuna/citeseer/`, retraining results to `runs/nofo_top3_test/citeseer/`, and timestamped logs to `runs/logs/`.
+
+For Pubmed, Photo, Actor, and Texas, run each dataset's Optuna search before its top-three retraining:
+
+```bash
+PYTHON_BIN=/path/to/env/bin/python bash scripts/run_pubmed_optuna.sh
+PYTHON_BIN=/path/to/env/bin/python bash scripts/run_top_pubmed.sh
+
+PYTHON_BIN=/path/to/env/bin/python bash scripts/run_photo_optuna.sh
+PYTHON_BIN=/path/to/env/bin/python bash scripts/run_top_photo.sh
+
+PYTHON_BIN=/path/to/env/bin/python bash scripts/run_actor_optuna.sh
+PYTHON_BIN=/path/to/env/bin/python bash scripts/run_top_actor.sh
+
+PYTHON_BIN=/path/to/env/bin/python bash scripts/run_texas_optuna.sh
+PYTHON_BIN=/path/to/env/bin/python bash scripts/run_top_texas.sh
+```
+
+The corresponding results are under `runs/nofo_optuna/<dataset>/` and `runs/nofo_top3_test/<dataset>/`; each launch saves a timestamped log under `runs/logs/`. These eight launchers use the shared `scripts/run_dataset_optuna.sh` and `scripts/run_dataset_top.sh` helpers. The same helpers also accept a dataset name directly, such as `bash scripts/run_dataset_optuna.sh pubmed` and `bash scripts/run_dataset_top.sh pubmed`. Set `TRIALS`, `CUDA_ID`, or `TOP_K` as needed; additional arguments are forwarded to the Python entry point.
+
+## Evaluate one fixed configuration
+
+To train and test one chosen parameter set over split seeds 1–10, edit or copy a JSON file like `configs/cora_nlayer2_k2_nf32.json`, then run:
+
+```bash
+PYTHON_BIN=/path/to/env/bin/python bash scripts/run_fixed_config.sh cora configs/cora_nlayer2_k2_nf32.json
+```
+
+Change the dataset name and JSON path for another experiment. The script trains each run independently, restores the checkpoint with the lowest validation loss, and evaluates its test split once. It writes per-run checkpoints and metrics, `results.csv`, and `summary.json` under a timestamped `runs/nofo_fixed/<dataset>/` directory; the terminal log goes to `runs/logs/`. By default, it regenerates the same deterministic 1–10 split seeds used by the earlier search. To read the saved search splits exactly, append `--split-dir runs/nofo_optuna/cora` (replace the dataset path as needed). Set `CUDA_ID`, `EPOCHS`, `PATIENCE`, or `OUTPUT_DIR` before the shell command to change those options. Parameters may be changed beyond the Optuna search grid as long as they satisfy the model's basic numeric constraints.
+
+If the desired environment is not active, set `PYTHON_BIN=/path/to/env/bin/python`. Set `CUDA_ID` to the GPU index and `TRIALS` to change the number of candidates, for example `CUDA_ID=1 TRIALS=24 bash scripts/run_cora_optuna.sh`. The script also forwards extra command-line arguments to `scripts.tune_nofo`.
+
+For a short environment check, run one Cora split and one trial without treating its score as a final result:
+
+```bash
+python -m scripts.tune_nofo --dataset cora --split-seeds 1 --trials 1 --epoch 2 --patience 2 --output-dir runs/nofo_smoke
+```
+
+For the other five datasets, replace `cora` in the `scripts.tune_nofo` command with `citeseer`, `pubmed`, `photo`, `actor`, or `texas`; keep `--split-seeds 1 2 3 4 5 6 7 8 9 10 --trials 24 --epoch 2000 --patience 200`. Use `--cuda -1` for CPU. Results are written to `runs/nofo_optuna/<dataset>/summary.json`; each split also contains the frozen candidate list, trial log, split indices, selected checkpoint and result. Choose a new `--output-dir` for each new experiment because completed split directories are protected from overwrite.
+
+This script records the actual model and attention classes and source/data hashes. The current `models/model_DTGFKAN.py` attention implementation is the repository's optimized linear form; it should not be reported as the manuscript's softmax LW-DiffAttn implementation without resolving that model-definition difference.
+# Examples
+ Training a model on the default dataset.  
+![image](https://github.com/GGA23/GrokFormer/blob/main/GrokFormer_demo.gif)
 # Baselines links
 * [H2GCN](https://github.com/GitEventhandler/H2GCN-PyTorch)
 * [HopGNN](https://github.com/JC-202/HopGNN)
@@ -56,16 +104,8 @@ You could run the command (if you are interesting in our work, you could also re
 * [NAGphormer](https://github.com/JHL-HUST/NAGphormer)
 * [PolyFormer](https://github.com/air029/PolyFormer)
 * [Specformer](https://github.com/DSL-Lab/Specformer)
-* [GrokFormer](https://github.com/GGA23/GrokFormer/tree/main)
 * The implementations of others are taken from the Pytorch Geometric library
-
 # Acknowledgements
-The code and filter learning code are implemented based on [GrokFormer: Graph Fourier Kolmogorov-Arnold Transformer](https://github.com/GGA23/GrokFormer/tree/main). We gratefully acknowledge the authors of GrokFormer for their helpful guidance on experimental reproduction and parameter configuration.
-
-
-# 📖 Citation
-
-If you find this work useful, please cite our paper:
-
-```bibtex
+The node-level code and filter learning code are implemented based on [Specformer: Spectral Graph Neural Networks Meet Transformers](https://github.com/DSL-Lab/Specformer).
+The graph-level (TUD Benchmarks) code are implemented based on the public code (https://github.com/kavehhassani/mvgrl/tree/master/graph)
 
