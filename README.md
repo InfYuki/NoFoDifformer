@@ -54,6 +54,22 @@ The cached basis has shape `[num_nodes, rank]`. Rank 32 retains low frequencies 
 
 After device release, use `python -m scripts.train --dataset roman-empire --device npu:0 --runs 10` to traverse the ten splits, or `python -m scripts.train --dataset ogbn-arxiv --device npu:0 --runs 1` for the temporal split. Use `--split-id` to hold the split fixed and `--cache-root` for another cache location. To compare spectral ranks, prepare them under separate output roots.
 
+## Two-host training with torchrun
+
+Start a command on each host in a host-networked training container. Both hosts need the same checkout, official graph caches, Python/PyTorch/TorchNPU versions, and the same rendezvous address and port. Set `HOST_IF_IP` to the local address on each host. If using Gloo, set `GLOO_SOCKET_IFNAME` to the corresponding host interface. Substitute node rank 0 on the first host and 1 on the second.
+
+```bash
+export MASTER_ADDR=<first-host-IP> HOST_IF_IP=<this-host-IP> MASTER_PORT=29500
+bash scripts/launch_two_hosts.sh <node-rank> check-cpu
+# When the devices have been released, check HCCL with one rank per host first.
+bash scripts/launch_two_hosts.sh <node-rank> check-hccl
+# Use the same number of free logical devices on each host.
+NPROC_PER_NODE=2 bash scripts/launch_two_hosts.sh <node-rank> check-hccl
+NPROC_PER_NODE=2 bash scripts/launch_two_hosts.sh <node-rank> train --dataset roman-empire --runs 1 --epoch 2
+```
+
+The training entry supports the prepared Roman-empire and ogbn-arxiv caches. Each rank stores the entire graph, runs full-graph propagation and uses a disjoint subset of the training labels. DDP reduces gradients across ranks. This arrangement requires the graph and model to fit on each individual device; adding hosts does not pool activation memory. CPU communication checks verify the host network only. The HCCL check exercises the device link on the hardware and software configuration actually used.
+
 ## Project layout
 
 `models/` contains the model implementations. `scripts/` contains training, tuning, preprocessing, visualization and shell entry points. Run Python entry points from the repository root with `python -m scripts.<name>` so imports and cached data paths resolve correctly. For example, use `python -m scripts.train_org --dataset cora` or `python -m scripts.preprocess_node_data`. Shared `utils.py`, `kan/`, `kernel/` and the data directories remain at the root.
