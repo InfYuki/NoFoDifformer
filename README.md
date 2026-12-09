@@ -38,6 +38,22 @@ python -m experiments_20261208.run all --device npu:0 --workers 1 --output ../re
 
 The historical CUDA artifacts are under `../results`. To replay those artifacts, use the original source revision recorded in their protocol. The controlled ablation runner also accepts `--device npu:0` via `python -m ablations.run_all` from the repository root.
 
+## Roman-empire and ogbn-arxiv
+
+The main node classifier reads these two datasets from a shared CPU-prepared cache. On 195, prepare the official download and split files once:
+
+```bash
+cd /data/tiankuan/hzj/NoFoDifformer
+root=/data/tiankuan/hzj/NoFoDifformer_Dataset
+for dataset in roman-empire ogbn-arxiv; do
+  TORCH_DEVICE_BACKEND_AUTOLOAD=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m scripts.prepare_large_graphs --dataset "$dataset" --raw-root "$root" --output-root "$root/nofo_cache" --rank 32
+done
+```
+
+The cached basis has shape `[num_nodes, rank]`. Rank 32 retains low frequencies of the symmetric normalized Laplacian and changes the spectral budget relative to full-spectrum experiments. For ogbn-arxiv the preprocessing uses a symmetrized citation graph; train, validation and test membership follows the original temporal split. Roman-empire uses the ten published masks. Training seeds control model randomness independently of the official split.
+
+After device release, use `python -m scripts.train --dataset roman-empire --device npu:0 --runs 10` to traverse the ten splits, or `python -m scripts.train --dataset ogbn-arxiv --device npu:0 --runs 1` for the temporal split. Use `--split-id` to hold the split fixed and `--cache-root` for another cache location. To compare spectral ranks, prepare them under separate output roots.
+
 ## Project layout
 
 `models/` contains the model implementations. `scripts/` contains training, tuning, preprocessing, visualization and shell entry points. Run Python entry points from the repository root with `python -m scripts.<name>` so imports and cached data paths resolve correctly. For example, use `python -m scripts.train_org --dataset cora` or `python -m scripts.preprocess_node_data`. Shared `utils.py`, `kan/`, `kernel/` and the data directories remain at the root.

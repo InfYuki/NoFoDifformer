@@ -9,6 +9,7 @@ from models.nofo_experimental import ExperimentalGrokFormer, optimizer_groups
 from models.nofo_latent import CANDIDATES as LATENT_ARCHITECTURES, build_candidate as build_latent
 from models.nofo_multiscale import build_candidate as build_multiscale
 from nofo_device import accelerator_backend, add_device_arguments, device_from_args
+from scripts.official_data import DEFAULT_CACHE_ROOT, load_official_data, official_split_id
 from utils import get_split, init_params, seed_everything
 from tqdm import tqdm
 import scipy.stats  # 添加这一行导入
@@ -60,29 +61,23 @@ def build_training_model(args, nclass, nfeat, device):
     return net
 
 
-def main_worker(args):
+def main_worker(args, run_index=0):
     if args.epoch < 1:
         raise ValueError("epoch must be positive")
     device = device_from_args(args)
     seed_everything(int(args.seed), device)
-    e, u, x, y = torch.load('data/{}.pt'.format(args.dataset), map_location='cpu')
-
-    #print("u shape:", u.shape)
-    #print("u min/max:", u.min().item(), u.max().item())
-    #print("u diag:", torch.diag(u)[:10])
-    #print("e shape:", e.shape)
-
-    if len(y.size()) > 1:
-        if y.size(1) > 1:   
-            y = torch.argmax(y, dim=1)
-        else:
-            y = y.view(-1)
-           
+    split_id = official_split_id(args.dataset, getattr(args, 'split_id', None), run_index)
+    if split_id is not None:
+        graph, split = load_official_data(args.dataset, getattr(args, 'cache_root', DEFAULT_CACHE_ROOT), split_id)
+        e, u, x, y = graph
+        print(f"{args.dataset}: seed={args.seed}, official_split={split_id}, "
+              f"nodes={x.size(0)}, spectral_rank={e.numel()}")
     else:
-        y = y.view(-1)
+        e, u, x, y = torch.load('data/{}.pt'.format(args.dataset), map_location='cpu')
+        y = y.argmax(dim=1) if y.ndim > 1 and y.size(1) > 1 else y.reshape(-1)
     nclass = int(y.max().item()) + 1
-            
-    split = get_split(args.dataset, y, nclass, args.seed)
+    if split_id is None:
+        split = get_split(args.dataset, y, nclass, args.seed)
     train, valid, test = (torch.as_tensor(i, dtype=torch.long, device=device) for i in split)
     e, u, x, y = e.to(device), u.to(device), x.to(device), y.to(device)
 
@@ -181,12 +176,16 @@ def main_worker(args):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--seed', type=int, default=1,
-                        help='First split and initialization seed. Earlier versions always started at 1; '
-                             'an explicit value now sets the first seed (default: 1).')
+                        help='First initialization seed, also used by datasets with randomized splits (default: 1).')
     add_device_arguments(parser)
     parser.add_argument('--runs', type=int, default=10,
                         help='Number of consecutive seeds to run (default: 10).')
     parser.add_argument('--dataset', default='pubmed')
+    parser.add_argument('--cache-root', default=DEFAULT_CACHE_ROOT,
+                        help='Parent directory of the prepared roman-empire and ogbn-arxiv caches.')
+    parser.add_argument('--split-id', type=int,
+                        help='Use the same official split in every run. By default Roman-empire cycles '
+                             'through splits 0–9 from the first run and ogbn-arxiv always uses split 0.')
     parser.add_argument('--architecture', choices=('original', 'band_residual') + LATENT_ARCHITECTURES,
                         default='original', help='NoFo graph processing architecture.')
     parser.add_argument('--optimization', choices=('original', 'freq_no_decay', 'unit_alpha', 'second_off'),
@@ -239,6 +238,10 @@ def main():
                         help='')
 
     args = parser.parse_args()
+    try:
+        official_split_id(args.dataset, args.split_id)
+    except ValueError as error:
+        parser.error(str(error))
     if args.runs < 1:
         parser.error("--runs must be a positive integer")
     if args.seed < 0 or args.seed + args.runs - 1 > 2**32 - 1:
@@ -273,9 +276,9 @@ def main():
 
     results=[]
     time_results=[]
-    for seed in tqdm(range(args.seed, args.seed + args.runs)):
+    for run_index, seed in enumerate(tqdm(range(args.seed, args.seed + args.runs))):
         args.seed = seed
-        _, test_at_max_acc, time_run = main_worker(args)
+        _, test_at_max_acc, time_run = main_worker(args, run_index)
         results.append(test_at_max_acc)
         time_results.append(time_run)
 
