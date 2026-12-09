@@ -2,7 +2,7 @@ import pandas as pd
 import numpy as np
 import torch
 from utils import seed_everything, init_params
-from Models.model_DTGFKAN import NoFoDifformer
+from models.model_DTGFKAN import NoFoDifformer
 
 def extract_learnable_frequencies(model):
     """

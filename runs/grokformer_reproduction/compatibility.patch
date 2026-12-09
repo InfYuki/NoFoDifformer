@@ -1,0 +1,22 @@
+--- runs/grokformer_reproduction/upstream/train.py	2026-12-03 10:38:31.787003962 +0800
++++ runs/grokformer_reproduction/upstream/train_compatible.py	2026-12-03 10:39:29.831316035 +0800
+@@ -70,7 +70,7 @@
+         net.eval()
+         logits = net(e, u, x)
+ 
+-        evaluation = torchmetrics.Accuracy(task='multiclass', num_classes=nclass)
++        evaluation = torchmetrics.Accuracy()
+         val_loss = F.cross_entropy(logits[valid], y[valid]).item()
+         val_acc = evaluation(logits[valid].cpu(), y[valid].cpu()).item()
+         test_acc = evaluation(logits[test].cpu(), y[test].cpu()).item()
+@@ -92,6 +92,10 @@
+             break
+ 
+         
++    if counter != 200:
++        max_acc1 = min(res, key=lambda x: x[0])[-1]
++        max_acc2 = max(res, key=lambda x: x[1])[-1]
++        print(max_acc1, max_acc2)
+     return max_acc1,max_acc2, time_run
+ 
+ 

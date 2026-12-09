@@ -1,0 +1,151 @@
+"""Retrain the highest-validation Cora configurations on saved splits."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from scripts.tune_nofo import ROOT, accuracy, make_model, seed_all, train_trial, write_json
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset", default="cora")
+    parser.add_argument("--search-dir", type=Path, default=Path("runs/nofo_optuna/cora"))
+    parser.add_argument("--output-dir", type=Path, default=Path("runs/nofo_top3/cora"))
+    parser.add_argument("--top-k", type=int, default=3)
+    parser.add_argument("--cuda", type=int, default=0)
+    args = parser.parse_args()
+    if args.top_k < 1:
+        parser.error("--top-k must be positive")
+    return args
+
+
+def ranked_configs(search_dir, split_seeds, top_k):
+    candidates = []
+    for split_seed in split_seeds:
+        path = search_dir / f"split_{split_seed:02d}" / "search_trials.jsonl"
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        for line in path.read_text(encoding="utf-8").splitlines():
+            trial = json.loads(line)
+            if trial["status"] == "complete":
+                candidates.append({"source_split": split_seed, **trial})
+    candidates.sort(key=lambda row: (-row["val_accuracy"], row["val_loss"],
+                                     row["source_split"], row["trial"]))
+    distinct = []
+    seen = set()
+    for row in candidates:
+        key = json.dumps(row["config"], sort_keys=True)
+        if key not in seen:
+            distinct.append(row)
+            seen.add(key)
+        if len(distinct) == top_k:
+            break
+    if len(distinct) < top_k:
+        raise ValueError(f"Only {len(distinct)} distinct completed configurations")
+    return distinct
+
+
+def main():
+    args = arguments()
+    search_dir = (ROOT / args.search_dir).resolve()
+    output_dir = (ROOT / args.output_dir).resolve()
+    if output_dir.exists():
+        raise FileExistsError(f"Choose a fresh output directory: {output_dir}")
+    search_manifest = json.loads((search_dir / "manifest.json").read_text(encoding="utf-8"))
+    if search_manifest["dataset"] != args.dataset:
+        raise ValueError("Dataset does not match search manifest")
+    data_path = ROOT / "data" / f"{args.dataset}.pt"
+    for relative_path in (f"data/{args.dataset}.pt", "models/model_DTGFKAN.py", "utils.py"):
+        expected = search_manifest["sha256"][relative_path]
+        if sha256(ROOT / relative_path) != expected:
+            raise ValueError(f"Search and retraining use different {relative_path}")
+
+    split_seeds = search_manifest["split_seeds"]
+    selected = ranked_configs(search_dir, split_seeds, args.top_k)
+    device = torch.device("cpu" if args.cuda < 0 else f"cuda:{args.cuda}")
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA is unavailable; use --cuda -1 for CPU")
+    e, u, x, y = torch.load(data_path, map_location="cpu")
+    y = y.argmax(dim=1) if y.ndim > 1 and y.shape[1] > 1 else y.reshape(-1)
+    nclass = int(y.max().item()) + 1
+    data = (e.to(device), u.to(device), x.to(device), y.to(device), nclass)
+
+    output_dir.mkdir(parents=True)
+    write_json(output_dir / "selected_configs.json", [
+        {"rank": rank, "source_split": row["source_split"],
+         "source_trial": row["trial"], "source_val_accuracy": row["val_accuracy"],
+         "config": row["config"]}
+        for rank, row in enumerate(selected, 1)
+    ])
+    write_json(output_dir / "manifest.json", {
+        "model": search_manifest["model"], "dataset": args.dataset,
+        "source_search": str(search_dir), "split_seeds": split_seeds,
+        "selection": "top distinct trial configs by single-trial validation accuracy, then loss",
+        "retrain_seed_rule": "1000000 + split_seed, identical across configurations",
+        "epoch": search_manifest["epoch"], "patience": search_manifest["patience"],
+        "sha256": {relative: sha256(ROOT / relative) for relative in
+                   (f"data/{args.dataset}.pt", "models/model_DTGFKAN.py", "utils.py")},
+    })
+
+    summaries = []
+    for rank, chosen in enumerate(selected, 1):
+        config_dir = output_dir / f"rank_{rank:02d}"
+        config_dir.mkdir()
+        split_results = []
+        for split_seed in split_seeds:
+            source = search_dir / f"split_{split_seed:02d}" / "split.npz"
+            with np.load(source) as saved:
+                split = tuple(torch.as_tensor(saved[name], dtype=torch.long, device=device)
+                              for name in ("train", "valid", "test"))
+            training_seed = 1000000 + split_seed
+            metrics, state = train_trial(chosen["config"], data, split, device,
+                                         search_manifest["epoch"],
+                                         search_manifest["patience"], training_seed)
+            seed_all(training_seed)
+            model = make_model(chosen["config"], nclass, x.shape[1], device)
+            model.load_state_dict(state)
+            model.eval()
+            with torch.no_grad():
+                test_idx = split[2]
+                test_acc = accuracy(model(*data[:3])[test_idx], data[3][test_idx])
+            split_dir = config_dir / f"split_{split_seed:02d}"
+            split_dir.mkdir()
+            torch.save(state, split_dir / "best.pt")
+            result = {"split_seed": split_seed, "training_seed": training_seed,
+                      "source_trial": chosen["trial"], "source_split": chosen["source_split"],
+                      "test_accuracy": test_acc, **metrics}
+            write_json(split_dir / "result.json", result)
+            split_results.append(result)
+            print(f"rank={rank} split={split_seed} val={metrics['val_accuracy']:.4f} "
+                  f"test={test_acc:.4f}", flush=True)
+        scores = np.array([row["test_accuracy"] for row in split_results])
+        summary = {"rank": rank, "config": chosen["config"],
+                   "source_split": chosen["source_split"],
+                   "source_trial": chosen["trial"],
+                   "source_val_accuracy": chosen["val_accuracy"],
+                   "mean_validation_accuracy": float(np.mean([row["val_accuracy"] for row in split_results])),
+                   "mean_test_accuracy": float(scores.mean()),
+                   "sample_sd_test_accuracy": float(scores.std(ddof=1)),
+                   "splits": split_results}
+        write_json(config_dir / "summary.json", summary)
+        summaries.append(summary)
+        print(f"RANK {rank}: test {100*scores.mean():.2f}% +/- "
+              f"{100*scores.std(ddof=1):.2f}%", flush=True)
+    write_json(output_dir / "summary.json", summaries)
+
+
+if __name__ == "__main__":
+    main()

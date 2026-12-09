@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 import torchmetrics
 
-from Models.model_AS_NA import NoFoDifformer_AS_NA
+from models.model_AS_NA import NoFoDifformer_AS_NA
 
 from utils import init_params, seed_everything, get_split
 from tqdm import tqdm

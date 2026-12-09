@@ -1,0 +1,18 @@
+{
+  "config": {
+    "nlayer": 2,
+    "k": 2,
+    "num_layers": 1,
+    "num_freq": 32,
+    "Omega": 50.0,
+    "delta_min": 0.25,
+    "hidden_dim": 64,
+    "dim": 32,
+    "nheads": 1,
+    "lr": 0.005,
+    "weight_decay": 0.0005,
+    "feat_dropout": 0.5,
+    "tran_dropout": 0.7,
+    "prop_dropout": 0.7
+  }
+}
