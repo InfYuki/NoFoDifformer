@@ -10,6 +10,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
+from nofo_device import resolve_device
 from ablations.models import init_linear
 from ablations.protocol import DATASETS, ROOT, accuracy, get_split, seed_all
 from models.nofo_experimental import ExperimentalGrokFormer, optimizer_groups
@@ -88,16 +89,28 @@ def diagnostics(net, graph, ref, wd):
                 decay_dominant_fraction=(decay.abs() > grad.abs()).float().mean().item())
 
 
-def train(folder, stage, arm, scale, seed, cfg, graph, labels, ix, hashes, grok):
+def check_record_device(record, device, path):
+    recorded = record.get("device")
+    if recorded is None:
+        if device.type in ("cpu", "cuda"):
+            return "unknown"
+        raise ValueError(f"{path} has no recorded training device for {device}")
+    if recorded != str(device):
+        raise ValueError(f"{path} records {recorded}, requested {device}")
+    return recorded
+
+
+def train(folder, stage, arm, scale, seed, cfg, graph, labels, ix, hashes, grok, selection_device=None):
     folder.mkdir(parents=True, exist_ok=True)
     result = folder / "result.json"
     identity = dict(arm=arm, lr_scale=scale, seed=seed, config=cfg, split_hashes=hashes)
     if result.exists():
         old = read(result)
-        if any(old[k] != v for k, v in identity.items()):
+        check_record_device(old, labels.device, result)
+        if any(old.get(k) != v for k, v in identity.items()):
             raise ValueError("Incompatible prior result at %s" % folder)
         return
-    seed_all(seed)
+    seed_all(seed, labels.device)
     net = model_for(arm, cfg, int(labels.max()) + 1, graph[2].size(1), labels.device, grok)
     no_decay_freq = arm in ("freq_no_decay", "band_no_decay")
     groups = (net.parameters() if arm == "grok" else
@@ -143,32 +156,49 @@ def train(folder, stage, arm, scale, seed, cfg, graph, labels, ix, hashes, grok)
     tmp = folder / ("best.%d.tmp" % os.getpid())
     torch.save(state, tmp)
     tmp.replace(folder / "best.pt")
-    metrics = dict(identity, epochs=step+1, epoch=best_epoch, val_accuracy=best_acc, val_loss=best_ce,
+    metrics = dict(identity, device=str(labels.device), epochs=step+1, epoch=best_epoch, val_accuracy=best_acc, val_loss=best_ce,
                    diagnostics=trace, parameters=sum(p.numel() for p in net.parameters()))
     if stage == "confirm":
         net.load_state_dict(state)
         with torch.no_grad():
             metrics["test_accuracy"] = accuracy(net(*graph)[te], labels[te])
+    if selection_device is not None:
+        metrics["selection_device"] = selection_device
     write(result, metrics)
     print(stage, seed, arm, scale, best_acc, metrics.get("test_accuracy", ""), flush=True)
 
 
 def freeze(folder, arms):
     scored = []
+    devices = set()
     for arm in arms:
         for scale in SCALES:
             rows = [read(trial_path(folder, "dev", seed, arm, scale) / "result.json") for seed in DEV]
+            devices.update(r.get("device") for r in rows)
             scored.append(dict(arm=arm, scale=scale, config=rows[0]["config"],
                                val_accuracy=float(np.mean([r["val_accuracy"] for r in rows])),
                                val_loss=float(np.mean([r["val_loss"] for r in rows]))))
+    known_devices = devices - {None}
+    if len(known_devices) > 1 or (None in devices and any(d.startswith("npu") for d in known_devices)):
+        raise ValueError("Development results contain incompatible training devices")
+
     def best(group):
         return max((r for r in scored if r["arm"] in group),
                    key=lambda r: (r["val_accuracy"], -r["val_loss"], r["scale"], -ARMS.index(r["arm"])))
     selection = [best(["original"]), best([a for a in arms if a not in ("original", "grok")]), best(["grok"])]
     path = folder / "frozen.json"
     obj = dict(dev_seeds=DEV, scores=scored, selected=selection)
-    if path.exists() and read(path) != json.loads(json.dumps(obj)):
-        raise ValueError("Selection already frozen with different settings")
+    if known_devices:
+        obj["device"] = known_devices.pop()
+    if None in devices:
+        obj["device_provenance"] = "unknown"
+    if path.exists():
+        previous = read(path)
+        if "device" not in previous:
+            previous.setdefault("device_provenance", "unknown")
+        if previous != json.loads(json.dumps(obj)):
+            raise ValueError("Selection already frozen with different settings")
+        return
     write(path, obj)
 
 
@@ -198,10 +228,16 @@ def main():
     spec = importlib.util.spec_from_file_location("official_grok", str(archive / "upstream/model.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    device = resolve_device(args.device)
+    selection_device = None
     if args.stage == "confirm":
         if args.epochs or args.patience:
             p.error("Confirm uses the frozen epoch and patience")
-        jobs = [(r["arm"], r["scale"], r["config"]) for r in read(folder / "frozen.json")["selected"]]
+        frozen = read(folder / "frozen.json")
+        selection_device = check_record_device(frozen, device, folder / "frozen.json")
+        if frozen.get("device_provenance") == "unknown":
+            selection_device = "unknown"
+        jobs = [(r["arm"], r["scale"], r["config"]) for r in frozen["selected"]]
     else:
         history = historical(archive, args.dataset)
         write(folder / "historical.json", history)
@@ -213,7 +249,6 @@ def main():
                 cfg["epoch"] = args.epochs or cfg["epoch"]
                 cfg["patience"] = args.patience or cfg["patience"]
                 jobs.append((arm, scale, cfg))
-    device = torch.device(args.device)
     e, u, x, y = torch.load(ROOT / "data" / (args.dataset + ".pt"), map_location="cpu")
     y = y.argmax(1) if y.ndim > 1 and y.size(1) > 1 else y.reshape(-1)
     graph = tuple(t.to(device) for t in (e, u, x))
@@ -225,7 +260,7 @@ def main():
         ix = tuple(i.to(device) for i in split)
         for arm, scale, cfg in jobs:
             train(trial_path(folder, args.stage, seed, arm, scale), args.stage, arm, scale, seed,
-                  cfg, graph, labels, ix, hashes, mod.GrokFormer)
+                  cfg, graph, labels, ix, hashes, mod.GrokFormer, selection_device=selection_device)
 
 
 if __name__ == "__main__":

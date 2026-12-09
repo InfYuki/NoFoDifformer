@@ -1,26 +1,15 @@
-import time
-import yaml
-import copy
-import math
 import argparse
+import math
+import time
 import numpy as np
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
-from sklearn.metrics import roc_auc_score, mean_absolute_error, accuracy_score, r2_score
 
-from models.model import GrokFormer
-from models.model_org import GrokFormer_org
-from models.model_withDiffAttn import GrokFormer_Diff
-from models.model_mk import GrokFormer_mk
-from models.model_CL import GrokFormer_CL
-from models.model_kan import GrokFormer_MultiLayerKAN
 from models.nofo_experimental import ExperimentalGrokFormer, optimizer_groups
 from models.nofo_latent import CANDIDATES as LATENT_ARCHITECTURES, build_candidate as build_latent
 from models.nofo_multiscale import build_candidate as build_multiscale
-from models.model_temp import GrokFormer_temp
-
-from utils import count_parameters, init_params, seed_everything, get_split
+from nofo_device import accelerator_backend, add_device_arguments, device_from_args
+from utils import get_split, init_params, seed_everything
 from tqdm import tqdm
 import scipy.stats  # 添加这一行导入
 
@@ -74,13 +63,9 @@ def build_training_model(args, nclass, nfeat, device):
 def main_worker(args):
     if args.epoch < 1:
         raise ValueError("epoch must be positive")
-    seed_everything(args.seed)
-    device = 'cuda:{}'.format(args.cuda)
-    #device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
-    torch.cuda.set_device(args.cuda)
-
-    
-    e, u, x, y = torch.load('data/{}.pt'.format(args.dataset))
+    device = device_from_args(args)
+    seed_everything(int(args.seed), device)
+    e, u, x, y = torch.load('data/{}.pt'.format(args.dataset), map_location='cpu')
 
     #print("u shape:", u.shape)
     #print("u min/max:", u.min().item(), u.max().item())
@@ -97,11 +82,9 @@ def main_worker(args):
         y = y.view(-1)
     nclass = int(y.max().item()) + 1
             
+    split = get_split(args.dataset, y, nclass, args.seed)
+    train, valid, test = (torch.as_tensor(i, dtype=torch.long, device=device) for i in split)
     e, u, x, y = e.to(device), u.to(device), x.to(device), y.to(device)
-
-    train, valid, test = get_split(args.dataset, y, nclass, args.seed) 
-    train, valid, test = map(torch.LongTensor, (train, valid, test))
-    train, valid, test = train.to(device), valid.to(device), test.to(device)
 
     nfeat = x.size(1)
 
@@ -138,9 +121,12 @@ def main_worker(args):
     predictions_at_max_acc = None
     counter = 0
     
+    backend = accelerator_backend(device)
     time_run=[]
     for idx in range(args.epoch):
-        t_st=time.time()
+        if backend is not None:
+            backend.synchronize(device)
+        t_st = time.perf_counter()
         net.train()
         optimizer.zero_grad()
         logits = net(e, u, x)
@@ -157,7 +143,9 @@ def main_worker(args):
         loss.backward()
         optimizer.step()
 
-        time_epoch = time.time()-t_st  # each epoch train times
+        if backend is not None:
+            backend.synchronize(device)
+        time_epoch = time.perf_counter() - t_st
         time_run.append(time_epoch)
 
         net.eval()
@@ -190,12 +178,12 @@ def main_worker(args):
     return test_at_min_loss, test_at_max_acc, time_run
 
 
-if __name__ == '__main__':
+def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--seed', type=int, default=1,
                         help='First split and initialization seed. Earlier versions always started at 1; '
                              'an explicit value now sets the first seed (default: 1).')
-    parser.add_argument('--cuda', type=int, default=0)
+    add_device_arguments(parser)
     parser.add_argument('--runs', type=int, default=10,
                         help='Number of consecutive seeds to run (default: 10).')
     parser.add_argument('--dataset', default='pubmed')
@@ -311,3 +299,7 @@ if __name__ == '__main__':
         print(f"95%置信区间: [{mean_acc - margin_of_error:.4f}, {mean_acc + margin_of_error:.4f}]")
         print(f"置信区间宽度: {2*margin_of_error:.4f}")
         print(f"标准差: {std_acc:.4f}")
+
+
+if __name__ == '__main__':
+    main()

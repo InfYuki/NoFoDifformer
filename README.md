@@ -16,6 +16,28 @@ The graph classification data folder contains five benchmark datasets from [HiGC
 # Run node classification experiment:
     $ python -m scripts.train --dataset physics
 
+## Ascend 910C training
+
+Run from the repository root in the training container. The single-device trainer accepts `--device npu:0`, `--device cuda:0` and `--device cpu`. The numeric suffix is a logical device ID visible to the container. The existing `--cuda N` option still selects a CUDA device when `--device` is omitted. Each training process uses one chip.
+
+A two-epoch smoke run, for use **after the NPU is released**, exercises the band-residual backbone and its optimizer on the cached Cora graph:
+
+```bash
+cd /data/tiankuan/hzj/NoFoDifformer
+python -m scripts.train --device npu:0 --dataset cora --architecture band_residual --seed 42 --runs 1 --epoch 2 --patience 2
+```
+
+The same arguments work with `python train.py`. The six cached datasets use CPU splits and FP32 graph tensors. This path uses the installed PyTorch and matching `torch_npu` extension. Optuna is an additional dependency for hyperparameter searches.
+
+The December 8 paired experiment uses its own archived source tree, splits and validation selections. Its NPU protocol records the device, precision policy and allocator statistics. To run the full protocol once the device is available:
+
+```bash
+cd /data/tiankuan/hzj/NoFoDifformer/runs/paired_20261208/repro
+python -m experiments_20261208.run all --device npu:0 --workers 1 --output ../results_npu
+```
+
+The historical CUDA artifacts are under `../results`. To replay those artifacts, use the original source revision recorded in their protocol. The controlled ablation runner also accepts `--device npu:0` via `python -m ablations.run_all` from the repository root.
+
 ## Project layout
 
 `models/` contains the model implementations. `scripts/` contains training, tuning, preprocessing, visualization and shell entry points. Run Python entry points from the repository root with `python -m scripts.<name>` so imports and cached data paths resolve correctly. For example, use `python -m scripts.train_org --dataset cora` or `python -m scripts.preprocess_node_data`. Shared `utils.py`, `kan/`, `kernel/` and the data directories remain at the root.

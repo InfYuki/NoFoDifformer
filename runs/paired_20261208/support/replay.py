@@ -22,13 +22,14 @@ CONFIRM = tuple(range(261208201, 261208211))
 DEV = tuple(range(261208101, 261208104))
 UPSTREAM = "grokformer_reproduction/upstream/model.py"
 UPSTREAM_SHA = "75603283b966eb08574549e034f0ea8a042780c20889823f23513204689fa74f"
-SOURCE_FILES = {
+LEGACY_SOURCE_FILES = {
     "ablations/protocol.py", "ablations/models.py", "models/nofo_multiscale.py",
     "models/nofo_output_filter.py", "models/model_DTGFKAN.py", "models/nofo_experimental.py",
     "scripts/train_nofo_candidates.py", UPSTREAM, "experiments_20261208/data_protocol.py",
     "experiments_20261208/fit.py", "experiments_20261208/run.py",
     "experiments_20261208/search_space.py", "experiments_20261208/spaces.json",
 }
+SOURCE_FILES = LEGACY_SOURCE_FILES | {"nofo_device.py"}
 
 
 def read(path):
@@ -77,8 +78,12 @@ def gate(out, repo):
             out, "expected 120 paired fit/test records and 288 candidate summaries")
     require(set(freeze["winners"]) == set(DATASETS) and
             all(set(v) == set(METHODS) for v in freeze["winners"].values()), out, "expected twelve winners")
-    require(set(p["source_sha256"]) == SOURCE_FILES and p["source_sha256"][UPSTREAM] == UPSTREAM_SHA,
+    roster = set(p["source_sha256"])
+    require(roster in (LEGACY_SOURCE_FILES, SOURCE_FILES) and p["source_sha256"][UPSTREAM] == UPSTREAM_SHA,
             out, "frozen source roster or official GrokFormer source")
+    if p["device"].split(":")[0] == "npu":
+        require(roster == SOURCE_FILES and p.get("hf32_matmul") is False and p.get("hf32_conv") is False
+                and p.get("torch_npu"), out, "expected the sealed NPU runtime and disabled HF32")
     for name, sha in p["source_sha256"].items():
         verify_file(repo / name, sha)
     space = read(repo / "experiments_20261208/spaces.json")
@@ -208,26 +213,41 @@ def run_graph(ds, out, repo, device, p, winners, records, atol, rtol):
     return results
 
 
-def runtime(device, protocol):
-    # cuBLAS reads its workspace setting before the first CUDA call.
-    if protocol["cublas_workspace"]:
-        os.environ["CUBLAS_WORKSPACE_CONFIG"] = protocol["cublas_workspace"]
+def legacy_runtime(device):
+    require(device.split(":")[0] in ("cuda", "cpu"), device,
+            "the original sealed source supports CPU and CUDA only")
     import torch
     from experiments_20261208.run import configure
 
     configure()
     target = torch.device(device)
-    require(target.type in ("cuda", "cpu"), device, "expected CPU or CUDA device")
     hw = torch.cuda.get_device_name(target) if target.type == "cuda" else platform.processor()
-    fields = ("device", "hardware", "python", "torch", "numpy", "cuda", "cublas_workspace", "deterministic", "tf32")
-    archived = {k: protocol[k] for k in fields}
     deterministic_flag = getattr(torch, "are_deterministic_algorithms_enabled", None)
     # configure() has just explicitly enabled deterministic algorithms.
     deterministic = deterministic_flag() if deterministic_flag is not None else True
-    actual = dict(device=str(target), hardware=hw, python=sys.version.split()[0], torch=str(torch.__version__),
-                  numpy=np.__version__, cuda=torch.version.cuda, cublas_workspace=os.getenv("CUBLAS_WORKSPACE_CONFIG"),
-                  deterministic=deterministic, tf32=torch.backends.cuda.matmul.allow_tf32)
-    return dict(training=archived, replay=actual, matching_fields={k: actual[k] == archived[k] for k in fields})
+    return dict(device=str(target), hardware=hw, python=sys.version.split()[0], torch=str(torch.__version__),
+                numpy=np.__version__, cuda=torch.version.cuda, cublas_workspace=os.getenv("CUBLAS_WORKSPACE_CONFIG"),
+                deterministic=deterministic, tf32=torch.backends.cuda.matmul.allow_tf32)
+
+
+def runtime(device, protocol):
+    legacy = "nofo_device.py" not in protocol["source_sha256"]
+    # cuBLAS reads its workspace setting before the first CUDA call.
+    if protocol["cublas_workspace"] and (legacy or device.split(":")[0] == "cuda"):
+        os.environ["CUBLAS_WORKSPACE_CONFIG"] = protocol["cublas_workspace"]
+    if legacy:
+        actual = legacy_runtime(device)
+    else:
+        from nofo_device import resolve_device
+        from experiments_20261208.run import configure, runtime_metadata
+
+        target = resolve_device(device)
+        configure(target)
+        actual = runtime_metadata(target)
+    fields = set(actual) | ({"torch_npu", "hf32_matmul", "hf32_conv"} & protocol.keys())
+    archived = {key: protocol[key] for key in sorted(fields) if key in protocol}
+    return dict(training=archived, replay=actual,
+                matching_fields={key: actual.get(key) == archived.get(key) for key in sorted(fields)})
 
 
 def write_receipt(path, value):
@@ -249,7 +269,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
-    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--device", default="cuda:0", help="Execution device: cpu, cuda:N or npu:N")
     parser.add_argument("--receipt", required=True, type=Path)
     parser.add_argument("--cpu-atol", type=float, default=0., help="absolute logit tolerance for CPU only")
     parser.add_argument("--cpu-rtol", type=float, default=0., help="relative logit tolerance for CPU only")
@@ -268,7 +288,7 @@ def main():
     env = runtime(args.device, protocol)
     by_graph = {}
     for ds in DATASETS:
-        results = run_graph(ds, out, repo, args.device, protocol, winners, records, atol, rtol)
+        results = run_graph(ds, out, repo, env["replay"]["device"], protocol, winners, records, atol, rtol)
         by_graph[ds] = {}
         for method, rows in results.items():
             subsets = [r[k] for r in rows for k in ("val", "test")]

@@ -7,7 +7,7 @@ import os
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from ogb.nodeproppred.dataset_dgl import DglNodePropPredDataset
+from nofo_device import seed_all
 
 
 def count_parameters(model):
@@ -21,20 +21,26 @@ def init_params(module):
             module.bias.data.zero_()
 
 
-def seed_everything(seed):
-    random.seed(seed)
+def seed_everything(seed, device=None):
     os.environ['PYTHONHASHSEED'] = str(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed(seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = True
-    torch.backends.cudnn.allow_tf32 = False
+    if device is None:
+        # Preserve the legacy trainers' global seeding behavior.
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+    else:
+        seed_all(seed, device)
+    if device is None or torch.device(device).type == 'cuda':
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = True
+        torch.backends.cudnn.allow_tf32 = False
 
 
 def get_split(dataset, y, nclass, seed=0):
     
     if dataset == 'arxiv':
+        from ogb.nodeproppred.dataset_dgl import DglNodePropPredDataset
+
         dataset = DglNodePropPredDataset('ogbn-arxiv')
         split = dataset.get_idx_split()
         train, valid, test = split['train'], split['valid'], split['test']

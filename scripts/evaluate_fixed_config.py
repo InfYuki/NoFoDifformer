@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from nofo_device import add_device_arguments, device_from_args
 from scripts.tune_nofo import (DATASETS, ROOT, SPACE, accuracy, make_model,
                                seed_all, train_trial, write_json)
 from utils import get_split
@@ -32,7 +33,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", choices=DATASETS, required=True)
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--cuda", type=int, default=0, help="GPU index; -1 for CPU")
+    add_device_arguments(parser)
     parser.add_argument("--split-seeds", type=int, nargs="+", default=list(range(1, 11)))
     parser.add_argument("--split-dir", type=Path,
                         help="Optional directory containing split_XX/split.npz files")
@@ -82,7 +83,7 @@ def read_config(path):
 
 def get_indices(args, y, nclass, split_seed, device):
     if args.split_dir is None:
-        seed_all(split_seed)
+        seed_all(split_seed, device)
         indices = tuple(torch.as_tensor(index, dtype=torch.long).cpu()
                         for index in get_split(args.dataset, y, nclass, split_seed))
     else:
@@ -104,9 +105,7 @@ def main():
     data_path = ROOT / "data" / f"{args.dataset}.pt"
     if not data_path.is_file():
         raise FileNotFoundError(data_path)
-    device = torch.device("cpu" if args.cuda < 0 else f"cuda:{args.cuda}")
-    if device.type == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError("CUDA is unavailable; use --cuda -1 for CPU")
+    device = device_from_args(args)
     if args.output_dir is None:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         args.output_dir = Path("runs/nofo_fixed") / args.dataset / f"{config_path.stem}_{stamp}"
@@ -134,7 +133,8 @@ def main():
         "test_rule": "once per run after restoring the best validation checkpoint",
         "sha256": {str(path.relative_to(ROOT)).replace('\\', '/'): sha256(path)
                    for path in (data_path, ROOT / "models/model_DTGFKAN.py",
-                                ROOT / "scripts/tune_nofo.py", ROOT / "utils.py")},
+                                ROOT / "scripts/tune_nofo.py", ROOT / "utils.py",
+                                ROOT / "ablations/protocol.py", ROOT / "nofo_device.py")},
         "config_sha256": sha256(config_path),
     })
 
@@ -148,7 +148,7 @@ def main():
         training_seed = args.training_seed_offset + split_seed
         metrics, state = train_trial(config, data, split, device,
                                      args.epoch, args.patience, training_seed)
-        seed_all(training_seed)
+        seed_all(training_seed, device)
         model = make_model(config, nclass, x.shape[1], device)
         model.load_state_dict(state)
         model.eval()

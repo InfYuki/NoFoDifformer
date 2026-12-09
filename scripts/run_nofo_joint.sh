@@ -10,7 +10,7 @@ for stage in dev freeze confirm; do
     for dataset in "${datasets[@]}"; do
         for family in "${families[@]}"; do
             "$python_bin" -B -u -m scripts.tune_nofo_joint --stage "$stage" --dataset "$dataset" \
-                --family "$family" --output "$output" --archive "$archive"
+                --family "$family" --output "$output" --archive "$archive" --device "${DEVICE:-cuda:0}"
         done
     done
 done

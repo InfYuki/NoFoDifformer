@@ -22,7 +22,7 @@ mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/${DATASET}_optuna_$(date +%Y%m%d_%H%M%S).log"
 echo "Saving log to $LOG_FILE"
 
-"$PYTHON_BIN" -c 'import torch, optuna, ogb' || {
+"$PYTHON_BIN" -c 'import torch, optuna' || {
     echo "Missing training dependencies in $PYTHON_BIN" >&2
     exit 1
 }

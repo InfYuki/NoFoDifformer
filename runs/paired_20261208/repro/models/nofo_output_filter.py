@@ -1,6 +1,8 @@
 """Signed, row-normalized graph filtering for a frozen classifier's logits."""
 import torch
 
+from nofo_device import full_precision_matmul
+
 
 MIN_ROW_MASS = 1e-4
 
@@ -8,17 +10,9 @@ MIN_ROW_MASS = 1e-4
 def spectral_logit_residual(eigenvalues, eigenvectors, logits):
     """Return (Sz)/(S1) - z, with zero correction for small or negative row mass."""
     values = torch.cat((logits, torch.ones_like(logits[:, :1])), dim=1)
-    # Use full fp32 precision for the row-mass threshold, including on Ampere.
-    # The classifier's own matrix multiplications retain their original settings.
-    old_tf32 = torch.backends.cuda.matmul.allow_tf32
-    try:
-        if logits.is_cuda:
-            torch.backends.cuda.matmul.allow_tf32 = False
+    with full_precision_matmul(logits.device):
         projected = eigenvectors.transpose(0, 1).matmul(values)
         mixed = eigenvectors.matmul((1 - eigenvalues.reshape(-1, 1)) * projected)
-    finally:
-        if logits.is_cuda:
-            torch.backends.cuda.matmul.allow_tf32 = old_tf32
     mass = mixed[:, -1:]
     correction = mixed[:, :-1] / mass.clamp_min(MIN_ROW_MASS) - logits
     return torch.where(mass > MIN_ROW_MASS, correction, torch.zeros_like(correction))

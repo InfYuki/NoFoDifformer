@@ -17,6 +17,7 @@ import torch
 from ablations.protocol import DATASETS, ROOT, sha256
 from experiments_20261208.data_protocol import load_graph, make_partitions
 from experiments_20261208.fit import fit, predict, score_logits
+from nofo_device import accelerator_backend, resolve_device
 
 
 VERSION = "20261208"
@@ -67,17 +68,42 @@ def lock(path):
         yield
 
 
-def configure():
+def configure(device):
     torch.set_num_threads(2)
-    torch.backends.cuda.matmul.allow_tf32 = False
-    torch.backends.cudnn.allow_tf32 = False
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
+    if device.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+    elif device.type == "npu":
+        backend = accelerator_backend(device)
+        backend.matmul.allow_hf32 = False
+        backend.conv.allow_hf32 = False
     torch.use_deterministic_algorithms(True)
 
 
+def runtime_metadata(device):
+    """Record the configured execution backend for training and checkpoint replay."""
+    backend = accelerator_backend(device)
+    cuda = device.type == "cuda"
+    deterministic_flag = getattr(torch, "are_deterministic_algorithms_enabled", None)
+    metadata = dict(
+        device=str(device), hardware=backend.get_device_name(device) if backend else platform.processor(),
+        python=sys.version.split()[0], torch=str(torch.__version__), numpy=np.__version__,
+        cuda=torch.version.cuda if cuda else None, tf32=torch.backends.cuda.matmul.allow_tf32 if cuda else None,
+        cublas_workspace=os.environ.get("CUBLAS_WORKSPACE_CONFIG") if cuda else None,
+        # Older PyTorch provides the setter used by configure() without a matching getter.
+        deterministic=deterministic_flag() if deterministic_flag is not None else True,
+    )
+    if device.type == "npu":
+        import torch_npu
+        metadata.update(torch_npu=str(torch_npu.__version__),
+                        hf32_matmul=backend.matmul.allow_hf32, hf32_conv=backend.conv.allow_hf32)
+    return metadata
+
+
 def sources():
-    names = ["ablations/protocol.py", "ablations/models.py", "models/nofo_multiscale.py",
+    names = ["nofo_device.py", "ablations/protocol.py", "ablations/models.py", "models/nofo_multiscale.py",
              "models/nofo_output_filter.py", "models/model_DTGFKAN.py", "models/nofo_experimental.py",
              "scripts/train_nofo_candidates.py", "grokformer_reproduction/upstream/model.py"]
     names.extend("experiments_20261208/" + f for f in ("data_protocol.py", "fit.py", "run.py", "search_space.py", "spaces.json"))
@@ -92,6 +118,8 @@ def problem(ds):
 
 
 def prepare(out, device):
+    if (out / "protocol.json").exists():
+        verify_protocol(out, device)
     spaces = read(SPACES)
     manifest = {}
     for ds in DATASETS:
@@ -124,15 +152,17 @@ def prepare(out, device):
               epoch_rule="first max unfiltered validation accuracy; stop on validation CE",
               testing="open test metrics only after all 12 configurations and 120 confirmation fits are sealed",
               uncertainty="paired differences across ten repeated masks and initializations in the same transductive graph; descriptive 95% paired t interval; two-sided six-graph Holm",
-              device=device, hardware=torch.cuda.get_device_name(torch.device(device)) if device.startswith("cuda") else platform.processor(),
-              python=sys.version.split()[0], torch=str(torch.__version__), cuda=torch.version.cuda, numpy=np.__version__,
-              deterministic=True, tf32=False, cublas_workspace=os.environ.get("CUBLAS_WORKSPACE_CONFIG")))
+              **runtime_metadata(device)))
 
 
-def verify_protocol(out):
+def verify_protocol(out, device=None):
     p = read(out / "protocol.json")
     if p["source_sha256"] != sources() or p["version"] != VERSION:
         raise ValueError("Source or candidate manifest differs from the pre-training protocol")
+    if device is not None:
+        for key, value in runtime_metadata(device).items():
+            if p.get(key) != value:
+                raise ValueError(f"Current {key} differs from the prepared protocol: {value!r} vs {p.get(key)!r}")
     return p
 
 
@@ -174,7 +204,7 @@ def run_fit(folder, ds, method, seed, candidate, split, graph, labels, nclass, p
 
 def dataset_work(args):
     ds, out = args.dataset, args.output
-    proto = verify_protocol(out)
+    proto = verify_protocol(out, args.device)
     data, dev, confirm, _ = problem(ds)
     if data.metadata != read(out / ds / "data.json"):
         raise ValueError("Graph metadata changed in %s" % ds)
@@ -291,7 +321,7 @@ def all_datasets(args, stage):
         log = args.output / (ds+".log")
         with log.open("ab") as stream:
             subprocess.run([sys.executable, "-B", "-u", "-m", "experiments_20261208.run", stage,
-                           "--dataset", ds, "--output", str(args.output), "--device", args.device],
+                           "--dataset", ds, "--output", str(args.output), "--device", str(args.device)],
                            stdout=stream, stderr=subprocess.STDOUT, check=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
         list(pool.map(worker, order))
@@ -300,13 +330,17 @@ def all_datasets(args, stage):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("stage", choices=("all","prepare","dev","freeze","refit","evaluate"))
-    p.add_argument("--output",type=Path,default=ROOT.parent/"results")
+    p.add_argument("--output", type=Path, help="Output directory (default: ../results_npu for NPU, ../results otherwise)")
     p.add_argument("--dataset",choices=DATASETS)
-    p.add_argument("--device",default="cuda:0")
+    p.add_argument("--device", default="cuda:0", help="Execution device: cpu, cuda:N or npu:N")
     p.add_argument("--workers",type=int,choices=(1,2),default=2)
     args=p.parse_args()
+    if args.output is None:
+        args.output = ROOT.parent / ("results_npu" if args.device.partition(":")[0] == "npu" else "results")
     args.output=args.output.resolve()
-    configure()
+    if args.stage != "freeze":
+        args.device = resolve_device(args.device)
+        configure(args.device)
     if args.stage in ("dev","refit","evaluate"):
         if args.dataset is None:
             p.error("This stage needs --dataset")

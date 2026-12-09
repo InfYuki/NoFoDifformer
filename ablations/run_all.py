@@ -6,6 +6,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from nofo_device import add_device_arguments, device_spec
 from ablations.protocol import DATASETS, ROOT, resolve
 
 
@@ -38,7 +39,7 @@ def main():
     parser.add_argument("--candidates", type=Path)
     parser.add_argument("--output-root", type=Path)
     parser.add_argument("--split-root", type=Path, help="Parent of <dataset>/split_XX/split.npz")
-    parser.add_argument("--cuda", type=int, default=0)
+    add_device_arguments(parser)
     parser.add_argument("--epoch", type=int, default=2000)
     parser.add_argument("--patience", type=int, default=200)
     parser.add_argument("--matched-layers", type=int, default=2)
@@ -61,7 +62,7 @@ def main():
         command = [sys.executable, "-u", "-m", "ablations.run", "--dataset", dataset,
             "--config", str(resolve(args.config_dir) / f"{dataset}.json"),
             "--output-dir", str(output / dataset), "--protocol", args.protocol,
-            "--cuda", str(args.cuda), "--epoch", str(args.epoch), "--patience", str(args.patience),
+            "--device", device_spec(args), "--epoch", str(args.epoch), "--patience", str(args.patience),
             "--matched-layers", str(args.matched_layers),
             "--training-seed-offset", str(args.training_seed_offset)]
         if args.candidates:

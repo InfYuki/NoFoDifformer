@@ -13,11 +13,12 @@ import random
 import time
 
 import numpy as np
-import optuna
 import torch
 import torch.nn.functional as F
 
+from ablations.protocol import seed_all
 from models.model_DTGFKAN import GrokFormer_KAN
+from nofo_device import add_device_arguments, device_from_args
 from utils import get_split, init_params
 
 
@@ -38,7 +39,7 @@ SPACE = {
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", choices=DATASETS, default="cora")
-    parser.add_argument("--cuda", type=int, default=0, help="GPU index; use -1 for CPU")
+    add_device_arguments(parser)
     parser.add_argument("--trials", type=int, default=24)
     parser.add_argument("--split-seeds", type=int, nargs="+", default=list(range(1, 11)))
     parser.add_argument("--search-seed", type=int, default=2026)
@@ -51,16 +52,6 @@ def arguments():
     if len(set(args.split_seeds)) != len(args.split_seeds):
         parser.error("split seeds must be unique")
     return args
-
-
-def seed_all(seed):
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
 
 
 def digest(path):
@@ -100,7 +91,7 @@ def make_model(config, nclass, nfeat, device):
 
 
 def train_trial(config, data, split, device, epoch_limit, patience, seed):
-    seed_all(seed)
+    seed_all(seed, device)
     e, u, x, y, nclass = data
     train_idx, valid_idx, _ = split
     model = make_model(config, nclass, x.shape[1], device)
@@ -155,15 +146,17 @@ def train_trial(config, data, split, device, epoch_limit, patience, seed):
 
 def main():
     args = arguments()
-    device = torch.device("cpu" if args.cuda < 0 else f"cuda:{args.cuda}")
-    if device.type == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError("CUDA is unavailable; use --cuda -1 for CPU")
+    import optuna
+
+    device = device_from_args(args)
     data_path = ROOT / "data" / f"{args.dataset}.pt"
     if not data_path.exists():
         raise FileNotFoundError(data_path)
     output = (ROOT / args.output_dir).resolve() / args.dataset
+    if output.exists() and any(output.iterdir()):
+        raise FileExistsError(f"Choose a fresh search output directory: {output}")
     output.mkdir(parents=True, exist_ok=True)
-    seed_all(args.search_seed)
+    seed_all(args.search_seed, device)
     e, u, x, y = torch.load(data_path, map_location="cpu")
     y = y.argmax(dim=1) if y.ndim > 1 and y.shape[1] > 1 else y.reshape(-1)
     nclass = int(y.max().item()) + 1
@@ -178,11 +171,14 @@ def main():
         "selection": "maximum validation accuracy; tie: minimum validation loss; then trial number",
         "python": platform.python_version(), "torch": torch.__version__,
         "optuna": optuna.__version__, "cuda": torch.version.cuda,
-        "sha256": {str(path.relative_to(ROOT)): digest(path) for path in
+        "sha256": {path.relative_to(ROOT).as_posix(): digest(path) for path in
                    [data_path, ROOT / "scripts" / "tune_nofo.py",
-                    ROOT / "models" / "model_DTGFKAN.py", ROOT / "utils.py"]},
+                    ROOT / "models" / "model_DTGFKAN.py", ROOT / "utils.py",
+                    ROOT / "ablations" / "protocol.py", ROOT / "nofo_device.py"]},
     }
-    write_json(output / "manifest.json", manifest)
+    with (output / "manifest.json").open("x", encoding="utf-8") as handle:
+        json.dump(manifest, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
     results = []
 
     for split_seed in args.split_seeds:
@@ -190,7 +186,7 @@ def main():
         if split_dir.exists():
             raise FileExistsError(f"Output already exists: {split_dir}")
         split_dir.mkdir()
-        seed_all(split_seed)
+        seed_all(split_seed, device)
         split_cpu = get_split(args.dataset, y, nclass, split_seed)
         split_cpu = tuple(torch.as_tensor(index, dtype=torch.long).cpu() for index in split_cpu)
         all_indices = torch.cat(split_cpu)

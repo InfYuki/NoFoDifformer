@@ -11,7 +11,7 @@ mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/cora_optuna_$(date +%Y%m%d_%H%M%S).log"
 echo "Saving log to $LOG_FILE"
 
-"$PYTHON_BIN" -c 'import torch, optuna, ogb' || {
+"$PYTHON_BIN" -c 'import torch, optuna' || {
     echo "Missing training dependencies. Activate the project environment and install Optuna before running." >&2
     exit 1
 }

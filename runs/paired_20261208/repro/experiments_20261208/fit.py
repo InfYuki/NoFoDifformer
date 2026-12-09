@@ -14,8 +14,9 @@ from pathlib import Path
 import torch
 from torch.nn import functional as F
 
-from ablations.protocol import ROOT, seed_all
+from ablations.protocol import ROOT
 from models.nofo_output_filter import SpectralLogitFilter
+from nofo_device import accelerator_backend, seed_all
 from scripts.train_nofo_candidates import model_for
 
 
@@ -77,7 +78,7 @@ def fit(method, config, seed, graph, labels, train_idx, val_idx, *,
     graph is (e, U, X) on the training device. Labels may be on CPU. nclass
     comes from dataset metadata. The explicit epoch cap and patience govern
     both methods. Times include initialization, fitting and validation replay.
-    CUDA byte counts are allocator measurements on the input tensor's device.
+    Peak byte counts come from the allocator on the input tensor's device.
     """
     if max_epochs < 1 or patience < 1:
         raise ValueError("max_epochs and patience must be positive")
@@ -93,12 +94,13 @@ def fit(method, config, seed, graph, labels, train_idx, val_idx, *,
     train_y = labels[train_idx.to(labels.device)].to(device=device, dtype=torch.long)
     val_y = labels[val_idx.to(labels.device)].to(device=device, dtype=torch.long)
     head = _head(method, t)
-    if x.is_cuda:
-        torch.cuda.synchronize(device)
-        cuda_start = torch.cuda.memory_allocated(device)
-        torch.cuda.reset_peak_memory_stats(device)
+    backend = accelerator_backend(device)
+    if backend is not None:
+        backend.synchronize(device)
+        allocated_at_start = backend.memory_allocated(device)
+        backend.reset_peak_memory_stats(device)
     started = time.monotonic()
-    seed_all(seed)
+    seed_all(seed, device)
     net = _model(method, config, nclass, x, grok_path)
     optimizer = torch.optim.Adam(net.parameters(), lr=config["lr"],
                                  weight_decay=config["weight_decay"])
@@ -135,19 +137,22 @@ def fit(method, config, seed, graph, labels, train_idx, val_idx, *,
             raise RuntimeError("Selected checkpoint did not reproduce its validation metrics")
         selected = score_logits(head(e, u, raw)[val_idx], val_y)
     peak_bytes = peak_extra = peak_reserved = None
-    if x.is_cuda:
-        torch.cuda.synchronize(device)
-        peak_bytes = torch.cuda.max_memory_allocated(device)
-        peak_extra = peak_bytes - cuda_start
-        peak_reserved = torch.cuda.max_memory_reserved(device)
+    if backend is not None:
+        backend.synchronize(device)
+        peak_bytes = backend.max_memory_allocated(device)
+        peak_extra = peak_bytes - allocated_at_start
+        peak_reserved = backend.max_memory_reserved(device)
     metrics = dict(
         val_accuracy=selected["accuracy"], val_loss=selected["loss"],
         raw_val_accuracy=best_accuracy, raw_val_loss=selected_ce,
         best_epoch=best_epoch, epochs=epoch, history=history,
         parameters=sum(p.numel() for p in net.parameters()),
         elapsed_seconds=time.monotonic() - started,
-        peak_cuda_allocated_bytes=peak_bytes, peak_cuda_extra_bytes=peak_extra,
-        peak_cuda_reserved_bytes=peak_reserved,
+        device=str(device), peak_device_allocated_bytes=peak_bytes, peak_device_extra_bytes=peak_extra,
+        peak_device_reserved_bytes=peak_reserved,
+        peak_cuda_allocated_bytes=peak_bytes if device.type == "cuda" else None,
+        peak_cuda_extra_bytes=peak_extra if device.type == "cuda" else None,
+        peak_cuda_reserved_bytes=peak_reserved if device.type == "cuda" else None,
     )
     return metrics, state
 

@@ -9,6 +9,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from nofo_device import seed_all as seed_device
+
 ROOT = Path(__file__).resolve().parents[1]
 DATASETS = ("cora", "citeseer", "pubmed", "photo", "actor", "texas")
 FIELDS = {"nlayer", "k", "num_layers", "num_freq", "Omega", "delta_min", "hidden_dim",
@@ -32,14 +34,17 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def seed_all(seed):
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
+def seed_all(seed, device=None):
+    if device is None:
+        # Older callers seed all registered devices.
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+    else:
+        seed_device(seed, device)
+    if device is None or torch.device(device).type == "cuda":
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
 
 
 def validate_config(raw):
@@ -79,7 +84,7 @@ def get_split(y, nclass, seed, source=None):
     else:
         # Exact ordinary-dataset algorithm in utils.get_split. The original seed
         # argument is unused; explicitly seed torch before the randperm calls.
-        seed_all(seed)
+        seed_all(seed, "cpu")
         per_class = int(round(0.6 * len(y) / nclass))
         val_count = int(round(0.2 * len(y)))
         classes = []

@@ -10,6 +10,7 @@ import numpy as np
 import optuna
 import torch
 
+from nofo_device import resolve_device
 from ablations.protocol import DATASETS, ROOT, get_split, sha256
 from scripts.train_nofo_candidates import historical, read, train, write
 
@@ -71,7 +72,7 @@ def protocol(args, archive):
         space["arm"] = list(CHANGES)
     paths = ["scripts/tune_nofo_joint.py", "scripts/train_nofo_candidates.py",
              "models/nofo_experimental.py", "models/model_DTGFKAN.py", "ablations/models.py",
-             "ablations/protocol.py"]
+             "ablations/protocol.py", "nofo_device.py"]
     return dict(dataset=args.dataset, family=args.family, search_space=space, anchor_config=anchor,
                 anchor_arm=arm, historical_candidate=winner["candidate"], optimizer="Adam",
                 sampler="Optuna TPESampler", search_seed=41207, trials=TRIALS,
@@ -84,6 +85,7 @@ def protocol(args, archive):
 
 
 def load_inputs(dataset, device, archive, seeds):
+    device = resolve_device(device)
     spec = importlib.util.spec_from_file_location("official_grok", str(archive / "upstream/model.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -172,6 +174,7 @@ def main():
             freeze(folder, read(folder / "protocol.json"))
             return
         meta = protocol(args, args.archive)
+        meta["device"] = str(resolve_device(args.device))
         immutable(folder / "protocol.json", meta)
         if args.stage == "dev":
             inputs = load_inputs(args.dataset, args.device, args.archive, DEV)

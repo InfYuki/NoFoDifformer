@@ -14,6 +14,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
+from nofo_device import accelerator_backend, add_device_arguments, device_from_args
 from ablations.models import VARIANTS, fingerprint, make_reference, make_variant
 from ablations.protocol import (DATASETS, ROOT, accuracy, get_split, read_config, resolve,
                                 save_spectral, seed_all, sha256, validate_config, write_json)
@@ -30,7 +31,7 @@ def arguments():
     parser.add_argument("--split-dir", type=Path, help="Read existing split_XX/split.npz; otherwise save generated paired splits")
     parser.add_argument("--matched-layers", type=int, default=2)
     parser.add_argument("--training-seed-offset", type=int, default=1000000)
-    parser.add_argument("--cuda", type=int, default=0, help="-1 selects CPU")
+    add_device_arguments(parser)
     parser.add_argument("--epoch", type=int, default=2000)
     parser.add_argument("--patience", type=int, default=200)
     parser.add_argument("--output-dir", type=Path, required=True, help="Must be a fresh directory")
@@ -49,7 +50,7 @@ def arguments():
 
 
 def build(config, data, variant, args, seed):
-    seed_all(seed)
+    seed_all(seed, data[0].device)
     reference = make_reference(config, data[4], data[2].shape[1])
     model, metadata = make_variant(reference, config, variant, args.matched_layers)
     return model.to(data[0].device), metadata
@@ -57,7 +58,7 @@ def build(config, data, variant, args, seed):
 
 def train(model, config, data, split, args, directory, seed):
     # Re-seed after construction: architecture-dependent RNG draws cannot shift dropout streams.
-    seed_all(seed)
+    seed_all(seed, data[0].device)
     save_spectral(model, directory / "spectral_initial.npz")
     optimizer = torch.optim.Adam((p for p in model.parameters() if p.requires_grad),
                                  lr=config["lr"], weight_decay=config["weight_decay"])
@@ -111,9 +112,8 @@ def main():
     output = resolve(args.output_dir)
     if output.exists():
         raise FileExistsError(f"Choose a fresh output directory: {output}")
-    device = torch.device("cpu" if args.cuda < 0 else f"cuda:{args.cuda}")
-    if device.type == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError("CUDA unavailable; use --cuda -1")
+    device = device_from_args(args)
+    backend = accelerator_backend(device)
     data_path = ROOT / "data" / f"{args.dataset}.pt"
     e, u, x, y = torch.load(data_path, map_location="cpu")
     y = (y.argmax(dim=1) if y.ndim > 1 and y.shape[1] > 1 else y.reshape(-1)).long()
@@ -125,7 +125,7 @@ def main():
         raise ValueError("The implemented norm=none attention requires nheads <= nclass")
     data = (e.to(device), u.to(device), x.to(device), y.to(device), nclass)
     output.mkdir(parents=True)
-    source_paths = [ROOT / "models/model_DTGFKAN.py", ROOT / "models/__init__.py", ROOT / "utils.py",
+    source_paths = [ROOT / "models/model_DTGFKAN.py", ROOT / "models/__init__.py", ROOT / "utils.py", ROOT / "nofo_device.py",
                     *sorted((ROOT / "ablations").glob("*.py"))]
     snapshot = output / "source"
     snapshot.mkdir()
@@ -145,8 +145,9 @@ def main():
         "started_utc": datetime.now(timezone.utc).isoformat(), "command": sys.argv,
         "python": platform.python_version(), "torch": torch.__version__, "numpy": np.__version__,
         "platform": platform.platform(), "device": str(device), "cuda": torch.version.cuda,
-        "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else platform.processor(),
-        "cudnn_deterministic": True, "cudnn_benchmark": False,
+        "device_name": backend.get_device_name(device) if backend is not None else platform.processor(),
+        "cudnn_deterministic": True if device.type == "cuda" else None,
+        "cudnn_benchmark": False if device.type == "cuda" else None,
         "model": "models.model_DTGFKAN.GrokFormer_KAN",
         "attention": "Diff_MultiHeadAttention_Optimized (implemented linear Q(K^T V))",
         "checkpoint_rule": "minimum validation cross entropy",

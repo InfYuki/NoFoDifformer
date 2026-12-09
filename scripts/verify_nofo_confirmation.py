@@ -9,8 +9,9 @@ import tempfile
 import numpy as np
 import torch
 
+from nofo_device import resolve_device
 from ablations.protocol import DATASETS, ROOT, accuracy, get_split, sha256
-from scripts.train_nofo_candidates import ARMS, CONFIRM, model_for, read, trial_path, write
+from scripts.train_nofo_candidates import ARMS, CONFIRM, check_record_device, model_for, read, trial_path, write
 
 
 def archive_predictions(path, arrays):
@@ -32,6 +33,7 @@ def archive_predictions(path, arrays):
 
 @torch.no_grad()
 def replay(input_dir, out, row, spec, seed, split, graph, y, grok):
+    training_device = check_record_device(row, y.device, input_dir / "result.json")
     hashes = [hashlib.sha256(i.numpy().tobytes()).hexdigest() for i in split]
     identity = (seed, spec["arm"], spec["scale"], spec["config"], hashes)
     if tuple(row[k] for k in ("seed", "arm", "lr_scale", "config", "split_hashes")) != identity:
@@ -57,7 +59,7 @@ def replay(input_dir, out, row, spec, seed, split, graph, y, grok):
         arrays[name + "_labels"] = truth.cpu().numpy()
         arrays[name + "_predictions"] = subset.argmax(-1).cpu().numpy()
     archive_predictions(out, arrays)
-    return dict(metrics, seed=seed, arm=spec["arm"], lr_scale=spec["scale"], split_hashes=hashes,
+    return dict(metrics, training_device=training_device, seed=seed, arm=spec["arm"], lr_scale=spec["scale"], split_hashes=hashes,
                 checkpoint_sha256=sha256(checkpoint), result_sha256=sha256(input_dir / "result.json"),
                 predictions=out.name, predictions_sha256=sha256(out))
 
@@ -85,15 +87,20 @@ def main():
     module = importlib.util.module_from_spec(official)
     official.loader.exec_module(module)
     frozen = folder / "frozen.json"
-    jobs = read(frozen)["selected"]
+    selection = read(frozen)
+    device = resolve_device(args.device)
+    selection_device = check_record_device(selection, device, frozen)
+    if selection.get("device_provenance") == "unknown":
+        selection_device = "unknown"
+    jobs = selection["selected"]
     arms = [job["arm"] for job in jobs]
     if len(arms) != 3 or arms[0] != "original" or arms[2] != "grok" or arms[1] not in ARMS[1:-1]:
         raise ValueError("Unexpected frozen selection: %s" % arms)
     e, u, x, labels = torch.load(data_path, map_location="cpu")
     labels = labels.argmax(1) if labels.ndim > 1 and labels.size(1) > 1 else labels.reshape(-1)
-    graph = tuple(t.to(args.device) for t in (e, u, x))
+    graph = tuple(t.to(device) for t in (e, u, x))
     del e, u, x
-    y = labels.to(args.device)
+    y = labels.to(device)
     rows = []
     for seed in CONFIRM:
         split = get_split(labels, int(labels.max()) + 1, seed)
@@ -103,7 +110,7 @@ def main():
             rows.append(replay(source, out, read(source / "result.json"), job, seed, split, graph, y, module.GrokFormer))
         print(args.dataset, seed, "replayed", flush=True)
     write(destination / "summary.json", dict(dataset=args.dataset, dataset_sha256=digest,
-          frozen_sha256=sha256(frozen), torch_version=str(torch.__version__), device=args.device, records=rows))
+          frozen_sha256=sha256(frozen), torch_version=str(torch.__version__), device=str(device), selection_device=selection_device, records=rows))
 
 
 if __name__ == "__main__":

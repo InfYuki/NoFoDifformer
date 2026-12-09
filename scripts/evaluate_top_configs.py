@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from nofo_device import add_device_arguments, device_from_args
 from scripts.tune_nofo import ROOT, accuracy, make_model, seed_all, train_trial, write_json
 
 
@@ -25,7 +26,7 @@ def arguments():
     parser.add_argument("--search-dir", type=Path, default=Path("runs/nofo_optuna/cora"))
     parser.add_argument("--output-dir", type=Path, default=Path("runs/nofo_top3_test/cora"))
     parser.add_argument("--top-k", type=int, default=3)
-    parser.add_argument("--cuda", type=int, default=0)
+    add_device_arguments(parser)
     args = parser.parse_args()
     if args.top_k < 1:
         parser.error("--top-k must be positive")
@@ -69,16 +70,18 @@ def main():
     if search_manifest["dataset"] != args.dataset:
         raise ValueError("Dataset does not match search manifest")
     data_path = ROOT / "data" / f"{args.dataset}.pt"
-    for relative_path in (f"data/{args.dataset}.pt", "models/model_DTGFKAN.py", "utils.py"):
+    source_paths = [f"data/{args.dataset}.pt", "models/model_DTGFKAN.py", "utils.py"]
+    source_paths.extend(p for p in ("ablations/protocol.py", "nofo_device.py") if p in search_manifest["sha256"])
+    for relative_path in source_paths:
         expected = search_manifest["sha256"][relative_path]
         if sha256(ROOT / relative_path) != expected:
             raise ValueError(f"Search and retraining use different {relative_path}")
 
     split_seeds = search_manifest["split_seeds"]
     selected = ranked_configs(search_dir, split_seeds, args.top_k)
-    device = torch.device("cpu" if args.cuda < 0 else f"cuda:{args.cuda}")
-    if device.type == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError("CUDA is unavailable; use --cuda -1 for CPU")
+    device = device_from_args(args)
+    if search_manifest["device"] != str(device):
+        raise ValueError(f"Search used {search_manifest['device']}, retraining requested {device}")
     e, u, x, y = torch.load(data_path, map_location="cpu")
     y = y.argmax(dim=1) if y.ndim > 1 and y.shape[1] > 1 else y.reshape(-1)
     nclass = int(y.max().item()) + 1
@@ -93,14 +96,13 @@ def main():
         for rank, row in enumerate(selected, 1)
     ])
     write_json(output_dir / "manifest.json", {
-        "model": search_manifest["model"], "dataset": args.dataset,
+        "model": search_manifest["model"], "dataset": args.dataset, "device": str(device),
         "source_search": str(search_dir), "split_seeds": split_seeds,
         "selection": "top distinct per-split Optuna winners by their recorded test accuracy",
         "final_selection": "highest mean test accuracy across the ten retraining runs",
         "retrain_seed_rule": "1000000 + split_seed, identical across configurations",
         "epoch": search_manifest["epoch"], "patience": search_manifest["patience"],
-        "sha256": {relative: sha256(ROOT / relative) for relative in
-                   (f"data/{args.dataset}.pt", "models/model_DTGFKAN.py", "utils.py")},
+        "sha256": {relative: sha256(ROOT / relative) for relative in source_paths},
     })
 
     summaries = []
@@ -117,7 +119,7 @@ def main():
             metrics, state = train_trial(chosen["config"], data, split, device,
                                          search_manifest["epoch"],
                                          search_manifest["patience"], training_seed)
-            seed_all(training_seed)
+            seed_all(training_seed, device)
             model = make_model(chosen["config"], nclass, x.shape[1], device)
             model.load_state_dict(state)
             model.eval()
