@@ -1,0 +1,75 @@
+{
+  "dataset": "ogbn-papers100M",
+  "variant": "feature",
+  "ranks": 8,
+  "label_input": false,
+  "parameters": 1429780,
+  "train_args": {
+    "width": 256,
+    "depth": 2,
+    "groups": 8,
+    "num_freq": 16,
+    "heads": 4,
+    "kan_layers": 1,
+    "k": 4,
+    "ff_multiplier": 2,
+    "order": 12,
+    "batch_size": 1024,
+    "eval_block": 1024,
+    "epochs": 120,
+    "patience": 35,
+    "lr": 0.001,
+    "decay": 0.0002,
+    "lr_schedule": "constant",
+    "warmup_epochs": 0,
+    "label_smoothing": 0.0,
+    "recent_half_life": 4.0,
+    "recent_floor": 0.25,
+    "prior_strength": 1.0,
+    "dropout": 0.3,
+    "bank_init": "random",
+    "view_norm": true,
+    "group_encoders": false,
+    "pool_views": false,
+    "residency": "device",
+    "precision": "fp32",
+    "backend": "hccl"
+  },
+  "counts": {
+    "train": 1207179,
+    "valid": 125265,
+    "test": 214338
+  },
+  "reference": [
+    {
+      "seed": 0,
+      "best_epoch": 27,
+      "stop_epoch": 62,
+      "valid_hits": 89235,
+      "test_hits": 144999,
+      "checkpoint_sha256": "6922b2a129dfbc4f3d97003622dcc3ee4e4dfd48bb3a67570d97b9aaa8efbd8d"
+    },
+    {
+      "seed": 1,
+      "best_epoch": 19,
+      "stop_epoch": 54,
+      "valid_hits": 89215,
+      "test_hits": 144486,
+      "checkpoint_sha256": "2992eec6a502db46285ed4939b1b1067497f9facbaf15e89af807d34763a97d5"
+    },
+    {
+      "seed": 2,
+      "best_epoch": 25,
+      "stop_epoch": 60,
+      "valid_hits": 89146,
+      "test_hits": 143944,
+      "checkpoint_sha256": "8e832d3707af5cfa556b4a508c1c5e66c42dd3b567f687e27089268bb1263fa5"
+    }
+  ],
+  "source_sha256_lf": {
+    "scaled_model.py": "ddb96deadf3f2e7d9884582c0ea04cc378cd6946a70156db0421fa213bd6555a",
+    "scaled_train.py": "17d81567a9b953b2b29a7559ea78c7a2525d222f03b790db78ff56221b5b337f",
+    "temporal_prior.py": "05730185fd68941ead188aa62c7d055a026b9c38ca6261286da358a25be8d961",
+    "year_weights.py": "4dc4bc7fc3878eea0b796e909bb3cf4c29e82aa79034037c4a783e0fcd8330b3"
+  }
+}

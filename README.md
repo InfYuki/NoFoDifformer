@@ -163,3 +163,6 @@ This script records the actual model and attention classes and source/data hashe
 The node-level code and filter learning code are implemented based on [Specformer: Spectral Graph Neural Networks Meet Transformers](https://github.com/DSL-Lab/Specformer).
 The graph-level (TUD Benchmarks) code are implemented based on the public code (https://github.com/kavehhassani/mvgrl/tree/master/graph)
 
+## ogbn-papers100M
+
+[Training code, locked configurations and reproducibility instructions for both NoFoDifformer candidates](large_graph_opt/papers100m/candidates/README.md).
