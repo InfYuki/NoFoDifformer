@@ -1,20 +1,29 @@
-# GrokFormer
-A PyTorch implementation of GrokFormer "GrokFormer: Graph Fourier Kolmogorov-Arnold Transformer". <br>
-# Environment Settings
-This implementation is based on Python3. To run the code, you need the following dependencies: <br>
-* torch==1.8.1
-* torch-geometric==1.7.2
-* scipy==1.2.1
-* numpy==1.19.5
-* tqdm==4.59.0
-* seaborn==0.11.2
-* scikit-learn==0.24.2
-# Node Classification Datasets
-The data folder contains five homophilic benchmark datasets(Cora, Citeseer, Pubmed, Photo, Physics), and five heterophilic datasets(Penn94, Chameleon, Squirrel, Actor, Texas) from [BernNet](https://github.com/ivam-he/BernNet). We use the same experimental setting (60\%/20\%/20\% random splits for train/validation/test with the same epochs, run ten times, early stopping) as [BernNet](https://github.com/ivam-he/BernNet).  
-# Graph Classification Datasets
-The graph classification data folder contains five benchmark datasets from [HiGCN](https://github.com/Yiminghh/HiGCN).
-# Run node classification experiment:
-    $ python -m scripts.train --dataset physics
+# NoFoDifformer
+
+NoFoDifformer learns nonharmonic Fourier filters for node classification. Graph representation and attention vary with graph size.
+
+| Branch | Contents |
+| --- | --- |
+| [master](https://github.com/InfYuki/NoFoDifformer/tree/master) | Original training code, fixed configurations, tuning and ablations |
+| [feature/NoFoDifformer_npu](https://github.com/InfYuki/NoFoDifformer/tree/feature/NoFoDifformer_npu) | Ascend 910C, distributed training, large graphs and optional text inputs |
+
+## Large graphs
+
+The [Ascend guide](https://github.com/InfYuki/NoFoDifformer/blob/feature/NoFoDifformer_npu/README.md) covers Roman-empire, ogbn-arxiv, ogbn-mag and ogbn-papers100M. See the [papers100M recipes](https://github.com/InfYuki/NoFoDifformer/blob/feature/NoFoDifformer_npu/large_graph_opt/papers100m/README.md) for training with graph features, training labels or external text.
+
+```bash
+git clone --branch feature/NoFoDifformer_npu --single-branch https://github.com/InfYuki/NoFoDifformer.git NoFoDifformer-npu
+```
+
+## Environment and first run
+
+Use Python with PyTorch, NumPy, SciPy, scikit-learn, PyTorch Geometric and the dependencies for your selected script. The repository contains historical environment snapshots. For Ascend, select mutually compatible CANN, PyTorch and torch_npu versions on all ranks.
+
+Run commands from the repository root. Small-graph training expects preprocessed graph data. Inspect the training options with
+
+```bash
+python -m scripts.train --help
+```
 
 ## Project layout
 
@@ -89,10 +98,8 @@ python -m scripts.tune_nofo --dataset cora --split-seeds 1 --trials 1 --epoch 2 
 For the other five datasets, replace `cora` in the `scripts.tune_nofo` command with `citeseer`, `pubmed`, `photo`, `actor`, or `texas`; keep `--split-seeds 1 2 3 4 5 6 7 8 9 10 --trials 24 --epoch 2000 --patience 200`. Use `--cuda -1` for CPU. Results are written to `runs/nofo_optuna/<dataset>/summary.json`; each split also contains the frozen candidate list, trial log, split indices, selected checkpoint and result. Choose a new `--output-dir` for each new experiment because completed split directories are protected from overwrite.
 
 This script records the actual model and attention classes and source/data hashes. The current `models/model_DTGFKAN.py` attention implementation is the repository's optimized linear form; it should not be reported as the manuscript's softmax LW-DiffAttn implementation without resolving that model-definition difference.
-# Examples
- Training a model on the default dataset.  
-![image](https://github.com/GGA23/GrokFormer/blob/main/GrokFormer_demo.gif)
-# Baselines links
+
+## Baselines
 * [H2GCN](https://github.com/GitEventhandler/H2GCN-PyTorch)
 * [HopGNN](https://github.com/JC-202/HopGNN)
 * [GPRGNN](https://github.com/jianhao2016/GPRGNN)
@@ -105,7 +112,9 @@ This script records the actual model and attention classes and source/data hashe
 * [PolyFormer](https://github.com/air029/PolyFormer)
 * [Specformer](https://github.com/DSL-Lab/Specformer)
 * The implementations of others are taken from the Pytorch Geometric library
-# Acknowledgements
+## Acknowledgements
+
+This project builds on [GrokFormer](https://github.com/GGA23/GrokFormer) and retains some upstream class names and scripts.
+
 The node-level code and filter learning code are implemented based on [Specformer: Spectral Graph Neural Networks Meet Transformers](https://github.com/DSL-Lab/Specformer).
 The graph-level (TUD Benchmarks) code are implemented based on the public code (https://github.com/kavehhassani/mvgrl/tree/master/graph)
-
