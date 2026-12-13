@@ -1,38 +1,54 @@
-# GrokFormer
-A PyTorch implementation of GrokFormer "GrokFormer: Graph Fourier Kolmogorov-Arnold Transformer". <br>
-# Environment Settings
-This implementation is based on Python3. To run the code, you need the following dependencies: <br>
-* torch==1.8.1
-* torch-geometric==1.7.2
-* scipy==1.2.1
-* numpy==1.19.5
-* tqdm==4.59.0
-* seaborn==0.11.2
-* scikit-learn==0.24.2
-# Node Classification Datasets
-The data folder contains five homophilic benchmark datasets(Cora, Citeseer, Pubmed, Photo, Physics), and five heterophilic datasets(Penn94, Chameleon, Squirrel, Actor, Texas) from [BernNet](https://github.com/ivam-he/BernNet). We use the same experimental setting (60\%/20\%/20\% random splits for train/validation/test with the same epochs, run ten times, early stopping) as [BernNet](https://github.com/ivam-he/BernNet).  
-# Graph Classification Datasets
-The graph classification data folder contains five benchmark datasets from [HiGCN](https://github.com/Yiminghh/HiGCN).
-# Run node classification experiment:
-    $ python -m scripts.train --dataset physics
+# NoFoDifformer
+
+NoFoDifformer learns nonharmonic Fourier filters for node classification. Graph representation and attention vary with graph size.
+
+| Branch | Contents |
+| --- | --- |
+| [master](https://github.com/InfYuki/NoFoDifformer/tree/master) | Original training code, fixed configurations, tuning and ablations |
+| [feature/NoFoDifformer_npu](https://github.com/InfYuki/NoFoDifformer/tree/feature/NoFoDifformer_npu) | Ascend 910C, distributed training, large graphs and optional text inputs |
+
+## Large-graph results
+
+Local Ascend 910C experiments. Accuracy is the mean ± sample standard deviation in percent. Roman-empire uses ten official splits with one seed per split. Each OGB task uses three training seeds on one official temporal split.
+
+| Dataset | Configuration | Trainable parameters | Validation | Test |
+| --- | --- | ---: | ---: | ---: |
+| Roman-empire | Shared block applied eight times | 323,305 | 90.38 ± 0.32 | 90.10 ± 0.37 |
+| ogbn-arxiv | Citation and year features | 285,973 | 74.28 ± 0.11 | 72.88 ± 0.29 |
+| ogbn-mag | Paper attributes | 1,136,530 | 40.38 ± 0.36 | 40.23 ± 0.27 |
+| ogbn-mag | Neighborhood attributes and PCA | 1,218,434 | 41.53 ± 0.30 | 40.09 ± 0.33 |
+| ogbn-papers100M | S with training-label propagation | 5,932,702 | 71.99 ± 0.06 | 67.78 ± 0.16 |
+| ogbn-papers100M | Shared experts | 5,939,230 | 71.98 ± 0.04 | 67.81 ± 0.11 |
+| ogbn-papers100M | S with external text and SciBERT | 115,557,022 | 73.41 ± 0.11 | 69.32 ± 0.30 |
+
+The [Roman and arxiv experiments](large_graph_opt/round6/) combine sparse propagation with 32 low-frequency modes. The [MAG models](large_graph_opt/mag_paper/) and [papers100M models](large_graph_opt/papers100m/README.md) approximate spectral responses with polynomials. Only the last row adds external data. All three papers100M rows use leave-one-out training-label features. The generic trainer below is a separate entry point from these experiments.
+
+## Environment and first run
+
+Use Python with PyTorch, NumPy, SciPy, scikit-learn, PyTorch Geometric and the dependencies for your selected script. The repository contains historical environment snapshots. For Ascend, select mutually compatible CANN, PyTorch and torch_npu versions on all ranks.
+
+Run commands from the repository root. Small-graph training expects preprocessed graph data. Inspect the training options with
+
+```bash
+python -m scripts.train --help
+```
 
 ## Ascend 910C training
 
 Run from the repository root in the training container. The single-device trainer accepts `--device npu:0`, `--device cuda:0` and `--device cpu`. The numeric suffix is a logical device ID visible to the container. The existing `--cuda N` option still selects a CUDA device when `--device` is omitted. Each training process uses one chip.
 
-A two-epoch smoke run, for use **after the NPU is released**, exercises the band-residual backbone and its optimizer on the cached Cora graph:
+A two-epoch smoke run, for use **when the NPU is available**, exercises the band-residual backbone and its optimizer on the cached Cora graph:
 
 ```bash
-cd /data/tiankuan/hzj/NoFoDifformer
 python -m scripts.train --device npu:0 --dataset cora --architecture band_residual --seed 42 --runs 1 --epoch 2 --patience 2
 ```
 
 The same arguments work with `python train.py`. The six cached datasets use CPU splits and FP32 graph tensors. This path uses the installed PyTorch and matching `torch_npu` extension. Optuna is an additional dependency for hyperparameter searches.
 
-The December 8 paired experiment uses its own archived source tree, splits and validation selections. Its NPU protocol records the device, precision policy and allocator statistics. To run the full protocol once the device is available:
+The separate December 8 paired experiment requires its own archived source tree, splits and validation selections. Its NPU protocol records the device, precision policy and allocator statistics. To run the full protocol once the device is available:
 
 ```bash
-cd /data/tiankuan/hzj/NoFoDifformer/runs/paired_20261208/repro
+cd "${PAIRED_ARCHIVE:?Set PAIRED_ARCHIVE to the paired experiment directory}/repro"
 python -m experiments_20261208.run all --device npu:0 --workers 1 --output ../results_npu
 ```
 
@@ -40,11 +56,10 @@ The historical CUDA artifacts are under `../results`. To replay those artifacts,
 
 ## Roman-empire and ogbn-arxiv
 
-The main node classifier reads these two datasets from a shared CPU-prepared cache. On 195, prepare the official download and split files once:
+The main node classifier reads these two datasets from a shared CPU-prepared cache. Prepare the official download and split files once:
 
 ```bash
-cd /data/tiankuan/hzj/NoFoDifformer
-root=/data/tiankuan/hzj/NoFoDifformer_Dataset
+root="${DATA_ROOT:?Set DATA_ROOT to your dataset directory}"
 for dataset in roman-empire ogbn-arxiv; do
   TORCH_DEVICE_BACKEND_AUTOLOAD=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m scripts.prepare_large_graphs --dataset "$dataset" --raw-root "$root" --output-root "$root/nofo_cache" --rank 32
 done
@@ -52,20 +67,22 @@ done
 
 The cached basis has shape `[num_nodes, rank]`. Rank 32 retains low frequencies of the symmetric normalized Laplacian and changes the spectral budget relative to full-spectrum experiments. For ogbn-arxiv the preprocessing uses a symmetrized citation graph; train, validation and test membership follows the original temporal split. Roman-empire uses the ten published masks. Training seeds control model randomness independently of the official split.
 
-After device release, use `python -m scripts.train --dataset roman-empire --device npu:0 --runs 10` to traverse the ten splits, or `python -m scripts.train --dataset ogbn-arxiv --device npu:0 --runs 1` for the temporal split. Use `--split-id` to hold the split fixed and `--cache-root` for another cache location. To compare spectral ranks, prepare them under separate output roots.
+Use `python -m scripts.train --dataset roman-empire --device npu:0 --runs 10` to traverse the ten splits, or `python -m scripts.train --dataset ogbn-arxiv --device npu:0 --runs 1` for the temporal split. Pass `--cache-root "$root/nofo_cache"` to both commands when using the location above. Use `--split-id` to hold the split fixed and `--cache-root` for another cache location. To compare spectral ranks, prepare them under separate output roots.
 
 ## Two-host training with torchrun
 
 Start a command on each host in a host-networked training container. Both hosts need the same checkout, official graph caches, Python/PyTorch/TorchNPU versions, and the same rendezvous address and port. Set `HOST_IF_IP` to the local address on each host. If using Gloo, set `GLOO_SOCKET_IFNAME` to the corresponding host interface. Substitute node rank 0 on the first host and 1 on the second.
 
 ```bash
-export MASTER_ADDR=<first-host-IP> HOST_IF_IP=<this-host-IP> MASTER_PORT=29500
-bash scripts/launch_two_hosts.sh <node-rank> check-cpu
+export MASTER_ADDR="${MASTER_ADDR:?Set the rank-zero host address}"
+export HOST_IF_IP="${HOST_IF_IP:?Set this host address}" MASTER_PORT=29500
+rank="${NODE_RANK:?Set NODE_RANK to 0 or 1}"
+bash scripts/launch_two_hosts.sh "$rank" check-cpu
 # When the devices have been released, check HCCL with one rank per host first.
-bash scripts/launch_two_hosts.sh <node-rank> check-hccl
+bash scripts/launch_two_hosts.sh "$rank" check-hccl
 # Use the same number of free logical devices on each host.
-NPROC_PER_NODE=2 bash scripts/launch_two_hosts.sh <node-rank> check-hccl
-NPROC_PER_NODE=2 bash scripts/launch_two_hosts.sh <node-rank> train --dataset roman-empire --runs 1 --epoch 2
+NPROC_PER_NODE=2 bash scripts/launch_two_hosts.sh "$rank" check-hccl
+NPROC_PER_NODE=2 bash scripts/launch_two_hosts.sh "$rank" train --dataset roman-empire --runs 1 --epoch 2
 ```
 
 The training entry supports the prepared Roman-empire and ogbn-arxiv caches. Each rank stores the entire graph, runs full-graph propagation and uses a disjoint subset of the training labels. DDP reduces gradients across ranks. This arrangement requires the graph and model to fit on each individual device; adding hosts does not pool activation memory. CPU communication checks verify the host network only. The HCCL check exercises the device link on the hardware and software configuration actually used.
@@ -143,10 +160,8 @@ python -m scripts.tune_nofo --dataset cora --split-seeds 1 --trials 1 --epoch 2 
 For the other five datasets, replace `cora` in the `scripts.tune_nofo` command with `citeseer`, `pubmed`, `photo`, `actor`, or `texas`; keep `--split-seeds 1 2 3 4 5 6 7 8 9 10 --trials 24 --epoch 2000 --patience 200`. Use `--cuda -1` for CPU. Results are written to `runs/nofo_optuna/<dataset>/summary.json`; each split also contains the frozen candidate list, trial log, split indices, selected checkpoint and result. Choose a new `--output-dir` for each new experiment because completed split directories are protected from overwrite.
 
 This script records the actual model and attention classes and source/data hashes. The current `models/model_DTGFKAN.py` attention implementation is the repository's optimized linear form; it should not be reported as the manuscript's softmax LW-DiffAttn implementation without resolving that model-definition difference.
-# Examples
- Training a model on the default dataset.  
-![image](https://github.com/GGA23/GrokFormer/blob/main/GrokFormer_demo.gif)
-# Baselines links
+
+## Baselines
 * [H2GCN](https://github.com/GitEventhandler/H2GCN-PyTorch)
 * [HopGNN](https://github.com/JC-202/HopGNN)
 * [GPRGNN](https://github.com/jianhao2016/GPRGNN)
@@ -159,10 +174,9 @@ This script records the actual model and attention classes and source/data hashe
 * [PolyFormer](https://github.com/air029/PolyFormer)
 * [Specformer](https://github.com/DSL-Lab/Specformer)
 * The implementations of others are taken from the Pytorch Geometric library
-# Acknowledgements
+## Acknowledgements
+
+This project builds on [GrokFormer](https://github.com/GGA23/GrokFormer) and retains some upstream class names and scripts.
+
 The node-level code and filter learning code are implemented based on [Specformer: Spectral Graph Neural Networks Meet Transformers](https://github.com/DSL-Lab/Specformer).
 The graph-level (TUD Benchmarks) code are implemented based on the public code (https://github.com/kavehhassani/mvgrl/tree/master/graph)
-
-## ogbn-papers100M
-
-[Training code, locked configurations and reproducibility instructions for both NoFoDifformer candidates](large_graph_opt/papers100m/candidates/README.md).
